@@ -1,3 +1,5 @@
+import { AudioLevelMeter } from './level-meter.js'
+
 // Keep signal geometry in its original design space; round only the native
 // layout bounds so compact rendering does not change dot counts or spacing.
 export const RECORD_WIDTH = 164
@@ -31,34 +33,30 @@ export const contour = p => 2 / Math.PI * Math.asin(Math.sin(p))
 export class MatrixSignal {
   constructor() {
     this.history = new Float32Array(HISTORY)
+    this._meter = new AudioLevelMeter()
     this.reset()
   }
 
   reset() {
     this.history.fill(0)
+    this._meter.reset()
 
     this.head = 0
     this.time = 0
     this.goal = 0
     this.voice = 0
-    this.peak = -38
-    this.room = -64
     this.processMix = 0
     this.phase = [.1, 1.7, 3.3, 4.6]
   }
 
   pushRms(rms) {
+    const level = this._meter.push(rms)
     const db = 20 * Math.log10(Math.max(1e-6, Number.isFinite(rms) ? rms : 0))
+    const loudness = clamp((db + 60) / 48)
 
-    this.room = follow(this.room, db, .1, db < this.room ? .3 : 12)
-
-    if (db > this.room + 10) {
-      this.peak = follow(this.peak, db, .1, db > this.peak ? .3 : 4)
-    }
-
-    const lower = Math.max(this.room + 11, this.peak - 25)
-    const level = clamp((db - lower) / Math.max(23, this.peak + 2 - lower))
-    this.goal = .85 * smooth(level)
+    // Adaptive gain keeps quiet microphones visible; linear loudness
+    // separates low, medium, and high input instead of flattening the top.
+    this.goal = clamp(.55 * Math.sqrt(level) + .5 * loudness, 0, .9)
 
     this.history[this.head] = this.goal
     this.head = (this.head + 1) % HISTORY
@@ -227,9 +225,9 @@ export class MatrixRenderer {
     const work = model.processMix
     const t = model.time
 
-    // Emphasize speech slightly while keeping peaks inside the 11-row field.
+    // Give speech a clear vertical swing while keeping peaks inside the 11-row field.
     const amp = .30 + .15 * (.5 + .5 * Math.sin(t * TAU / 5.5)) +
-      2.15 * Math.pow(model.voice, .72)
+      2.9 * Math.pow(model.voice, .72)
     const carrier = t * TAU * .17
     const mid = (ROWS - 1) / 2
 

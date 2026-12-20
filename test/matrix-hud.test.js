@@ -144,26 +144,49 @@ test('hover changes existing dots to amber, no separate text layer', () => {
   expectTruthy(a.dots.every(d => d.color[0] <= d.color[2]))
 })
 
-test('quiet and loud RMS differ; silence is not amplified to full', () => {
-  const s = new MatrixSignal()
-
+test('quiet and loud input stay clearly visible while silence rests', () => {
+  const quiet = new MatrixSignal()
   for (let i = 0; i < 28; i++) {
-    s.pushRms(.002)
+    quiet.pushRms(.002)
   }
-  const quiet = s.goal
+  expectTruthy(quiet.goal > .25)
 
+  const loud = new MatrixSignal()
   for (let i = 0; i < 28; i++) {
-    s.pushRms(.02)
+    loud.pushRms(.02)
   }
-  expectTruthy(s.goal > quiet)
+  expectTruthy(loud.goal > .45)
+  expectTruthy(loud.goal - quiet.goal < .4, 'display gain must stay balanced across volume')
 
   for (let i = 0; i < 60; i++) {
-    s.pushRms(0)
+    loud.pushRms(0)
   }
-  expectTruthy(s.goal < .2)
+  expectEqual(loud.goal, 0)
 })
 
-test('recorded speech produces restrained bounded vertical motion', () => {
+test('sustained quiet input does not fade into the noise floor', () => {
+  const s = new MatrixSignal()
+  for (let i = 0; i < 100; i++) {
+    s.pushRms(.002)
+  }
+  expectTruthy(s.goal > .25)
+})
+
+test('louder input retains display headroom', () => {
+  const goals = []
+  for (const rms of [.004, .02, .08]) {
+    const s = new MatrixSignal()
+    for (let i = 0; i < 28; i++) {
+      s.pushRms(rms)
+    }
+    goals.push(s.goal)
+  }
+
+  expectTruthy(goals[1] > goals[0] + .04)
+  expectTruthy(goals[2] > goals[1] + .04)
+})
+
+test('audible input produces clear, balanced, bounded vertical motion', () => {
   const s = new MatrixSignal()
   const r = new MatrixRenderer()
   const cr = ctx()
@@ -181,10 +204,11 @@ test('recorded speech produces restrained bounded vertical motion', () => {
     measured.push(max)
   }
 
-  expectTruthy(measured[0] < .7)
-  expectTruthy(measured[2] < 1.25)
-  expectTruthy(measured.at(-1) > measured[2])
-  expectTruthy(Math.max(...measured) < 3)
+  expectTruthy(measured[0] < .7, 'silence must remain nearly at rest')
+  expectTruthy(measured[1] > 1.5, 'quiet input must be clearly visible')
+  expectTruthy(measured.slice(2).every(value => value > 2), 'normal input must use the enlarged amplitude')
+  expectTruthy(measured.at(-1) < measured[1] + 1.5, 'quiet and loud input must remain balanced')
+  expectTruthy(Math.max(...measured) < 3.5, 'the wave must stay inside the dot field')
 })
 
 test('bright trace fades before the capsule ends without clipping the dot field', () => {

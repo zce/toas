@@ -44,7 +44,7 @@ test('every stylesheet.css class is referenced by Shell-side code', () => {
   const defined = cssClasses(css)
 
   // Classes the Shell theme itself owns; toas styles only decorate them.
-  const shellTheme = new Set(['panel-button', 'icon-button', 'system-status-icon', 'card', 'inline', 'warning'])
+  const shellTheme = new Set(['panel-button', 'icon-button', 'system-status-icon', 'card', 'inline', 'warning', 'popup-menu-content'])
 
   const sources = ['extension.js', 'ui/indicator.js', 'ui/overlay.js', 'ui/legacy-overlay.js', 'ui/matrix-overlay.js'].map(f => read(`${rootDir}/${f}`)).join('\n')
 

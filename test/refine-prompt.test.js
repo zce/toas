@@ -117,7 +117,8 @@ async function sentMessages(provider, model) {
   const resolved = provider.resolve({
     providerValues: { endpoint: 'https://example.test/v1' },
     values: { model },
-    secretPresence: { key: true }
+    secretPresence: { key: true },
+    role: 'refine'
   })
   expectEqual(resolved.issues, [])
 
