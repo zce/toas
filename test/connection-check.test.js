@@ -139,6 +139,7 @@ test('primary connection test sends a decodable PCM WAV header', async () => {
   const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength)
 
   expectEqual(input.mimeType, 'audio/wav')
+  expectEqual(input.sampleRate, 16000)
   expectEqual(input.durationMs, 250)
   expectEqual(ascii(0, 4), 'RIFF')
   expectEqual(ascii(8, 4), 'WAVE')

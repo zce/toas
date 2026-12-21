@@ -181,7 +181,7 @@ model    = qwen-audio-3.1-asr-flash
 ```
 
 The Model field accepts any model ID, while each Provider uses one fixed API contract.
-For Qwen, that contract is synchronous DashScope Audio-ASR HTTP (the `input_audio`
+For Qwen, that contract is synchronous Audio-ASR HTTP (the `input_audio`
 envelope). Models using other protocols are not supported by that Provider.
 An endpoint override is available for advanced configurations.
 
@@ -328,21 +328,31 @@ usage, and request/response IDs — never raw HTTP bodies or credentials.
 ### Qwen transcription
 
 The default model is `qwen-audio-3.1-asr-flash`, using the synchronous
-DashScope Audio-ASR HTTP protocol. The Model field is editable; compatible
-models such as `qwen-audio-3.0-asr-flash` and `fun-asr-flash-2026-06-15`
-can be entered without a TOAS release.
+Audio-ASR HTTP protocol. The Model field is editable; compatible models such as
+`qwen-audio-3.0-asr-flash` and `fun-asr-flash-2026-06-15` can be entered
+without a TOAS release.
 
-The default Endpoint is the Beijing DashScope URL:
-`https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation`.
-Workspace-specific domains can be entered in Advanced settings when a Workspace
-ID is available. A saved blank Endpoint resets to the environment override
-or Provider default; non-empty custom endpoints are preserved.
+The default Endpoint is the Beijing Qianwen AI Platform address:
+`https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation`.
+Other regional addresses or legacy DashScope-compatible endpoints can still be
+entered in Advanced settings. Use an Endpoint and API key from the same platform
+and region. A saved blank Endpoint resets to the environment override or
+Provider default; non-empty custom endpoints are preserved.
 
-The request uses `input.messages` with an `input_audio` part. When configured,
-Context is sent as an `input_text` message preceding the recording. Model IDs
-do not change the endpoint, request envelope, or response decoder. In particular,
-the older `qwen3-asr-flash` protocol is no longer supported by this Provider.
-For an existing configuration using it, select an Audio-ASR-compatible model.
+The request uses `input.messages` with an `input_audio` part. `parameters.format`
+is derived from the recording MIME type, and `parameters.sample_rate` is sent
+from the actual recording sample rate when available. When configured, Context
+is sent as one or more `input_text` messages preceding the recording, split to
+Qwen's documented 400-character per-turn limit (up to five turns); text beyond
+that limit is truncated from the end. Model IDs do not change the endpoint,
+request envelope, or response decoder. Requests use only protocol-wide options
+(`format`, `sample_rate`, and Context), leaving model-specific capabilities at
+their Provider defaults so compatible synchronous Audio-ASR models continue to
+work. Models using other protocols (for example `qwen3-asr-flash` or
+asynchronous Filetrans models) are not supported by this Provider; for an
+existing configuration using one, select an Audio-ASR-compatible model. The
+synchronous API accepts recordings up to 5 minutes; longer recordings are
+rejected by Qwen.
 
 ### Doubao transcription
 

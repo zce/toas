@@ -248,7 +248,7 @@ export async function runConnectionTest({ settings, providers, role }) {
       runtime: { transport, clock: { now: () => 0 } }
     })
     const input =
-      role === 'primary' ? { kind: 'audio', base64: silenceWavBase64(16000), mimeType: 'audio/wav', durationMs: 250 } : { kind: 'text', text: 'Reply with OK.' }
+      role === 'primary' ? { kind: 'audio', base64: silenceWavBase64(16000), mimeType: 'audio/wav', sampleRate: 16000, durationMs: 250 } : { kind: 'text', text: 'Reply with OK.' }
 
     try {
       await processor.process({

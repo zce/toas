@@ -11,11 +11,12 @@ test('audio loading succeeds and refuses a cancelled attempt', async () => {
   const path = GLib.build_filenamev([directory, 'clip.wav'])
   GLib.file_set_contents(path, new Uint8Array([1, 2, 3]))
   const runner = new KernelRunner({ settings: {} })
-  const recording = { path, mimeType: 'audio/wav', durationMs: 100 }
+  const recording = { path, mimeType: 'audio/wav', sampleRate: 16000, durationMs: 100 }
 
   try {
     const audio = await runner._loadAudio(recording, null)
     expectEqual(audio.base64, 'AQID')
+    expectEqual(audio.sampleRate, 16000)
 
     const signal = new AttemptSignal()
     signal.abort()

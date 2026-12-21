@@ -11,7 +11,7 @@ function runKernel(args) {
   return kernelProcess({ ...args, providers })
 }
 
-const AUDIO = { kind: 'audio', base64: 'aW5zZXJ0LWF1ZGlv', mimeType: 'audio/wav', durationMs: 1000 }
+const AUDIO = { kind: 'audio', base64: 'aW5zZXJ0LWF1ZGlv', mimeType: 'audio/wav', sampleRate: 16000, durationMs: 1000 }
 const CONTEXT = { text: '技术讨论。术语表：useEffect, usePaymentMethods' }
 
 class FakeTransport {
@@ -123,7 +123,7 @@ test('qwen only: disabled refine makes exactly one call and one trace entry', as
   })
 
   expectEqual(transport.requests.length, 1)
-  expectEqual(transport.requests[0].url, 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation')
+  expectEqual(transport.requests[0].url, 'https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation')
   expectEqual(result.text, 'hello world')
   expectEqual(result.trace.length, 1)
   expectEqual(result.trace[0].role, 'primary')
@@ -155,7 +155,7 @@ test('qwen to mimo: refine runs the configured provider in order', async () => {
   })
 
   expectEqual(transport.requests.length, 2)
-  expectTruthy(transport.requests[0].url.includes('dashscope.aliyuncs.com'))
+  expectTruthy(transport.requests[0].url.includes('qianwenaiapi.com'))
   expectTruthy(transport.requests[1].url.includes('api.xiaomimimo.com'))
   expectEqual(result.text, 'refined text')
   expectEqual(result.trace.length, 2)
@@ -770,13 +770,13 @@ test('Qwen Audio 3.1, 3.0 and Fun-ASR share the same endpoint and envelope', asy
     })
 
     expectEqual(transport.requests.length, 1)
-    expectEqual(transport.requests[0].url, 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation')
+    expectEqual(transport.requests[0].url, 'https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation')
     const body = transport.requests[0].body
     expectEqual(body.input.messages.length, 2)
     expectEqual(body.input.messages[0].content[0].type, 'input_text')
     expectEqual(body.input.messages[0].content[0].text, CONTEXT.text)
     expectEqual(body.input.messages[1].content[0].type, 'input_audio')
-    expectEqual(body.parameters.format, 'wav')
+    expectEqual(body.parameters, { format: 'wav', sample_rate: '16000' })
     expectEqual(result.text, 'asr3 text')
   }
 })
@@ -794,7 +794,7 @@ test('free-text Qwen model IDs use the same Audio-ASR request, never an alternat
     runtime: runtimeFor(transport),
     signal: null
   })
-  expectEqual(transport.requests[0].url, 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation')
+  expectEqual(transport.requests[0].url, 'https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation')
   expectEqual(transport.requests[0].body.model, 'next-audio-asr')
   expectEqual(transport.requests[0].body.input.messages[1].content[0].type, 'input_audio')
   expectEqual(result.text, 'custom model')

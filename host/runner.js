@@ -68,6 +68,7 @@ export class KernelRunner {
         kind: 'audio',
         base64: GLib.base64_encode(contents.get_data()),
         mimeType: recording.mimeType,
+        sampleRate: recording.sampleRate,
         durationMs: recording.durationMs
       }
     } finally {
