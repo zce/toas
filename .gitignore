@@ -1,2 +1,2 @@
 *.gresource
-schemas/gschemas.compiled
+**/schemas/gschemas.compiled
