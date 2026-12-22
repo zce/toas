@@ -29,7 +29,7 @@ function listModules(directory, prefix = '') {
 }
 
 const root = GLib.get_current_dir()
-const modules = [...listModules(`${root}/host`, 'host/'), ...listModules(`${root}/kernel`, 'kernel/'), ...listModules(`${root}/ui`, 'ui/')]
+const modules = [...listModules(`${root}/host`, 'host/'), ...listModules(`${root}/core`, 'core/'), ...listModules(`${root}/ui`, 'ui/')]
 
 let failed = 0
 

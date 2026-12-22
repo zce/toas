@@ -18,7 +18,7 @@ export class ToasOrchestrator {
   constructor({
     settings,
     history,
-    kernel,
+    core,
     output,
     overlay,
     notifier,
@@ -28,7 +28,7 @@ export class ToasOrchestrator {
   }) {
     this._settings = settings
     this._history = history
-    this._kernel = kernel
+    this._core = core
     this._output = output
     this._overlay = overlay
     this._notifier = notifier
@@ -37,7 +37,7 @@ export class ToasOrchestrator {
 
     const missing = [
       ['history', history],
-      ['kernel', kernel],
+      ['core', core],
       ['output', output],
       ['overlay', overlay],
       ['notifier', notifier]
@@ -292,7 +292,7 @@ export class ToasOrchestrator {
     const signal = new AttemptSignal()
     this._abortSignal = signal
     try {
-      return await this._kernel.run(recording, signal, stage => {
+      return await this._core.run(recording, signal, stage => {
         if (stage !== 'refine' || signal.aborted || this._run !== run) {
           return
         }
@@ -508,7 +508,7 @@ export class ToasOrchestrator {
     this._run?.recorder?.cancel()
     this._finishRun(this._run)
 
-    this._kernel = null
+    this._core = null
     this._output = null
     this._history = null
     this._overlay = null

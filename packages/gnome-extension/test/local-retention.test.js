@@ -3,7 +3,7 @@ import GLib from 'gi://GLib'
 import { recordingOutcomeOk } from '../host/audio.js'
 import { HistoryStore } from '../host/history.js'
 import { ToasOrchestrator } from '../host/orchestrator.js'
-import { FakeHistory, FakeKernel, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
+import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 const tmpRoot = GLib.dir_make_tmp('toas-retention-test-XXXXXX')
@@ -86,7 +86,7 @@ function schemaKey(source, name) {
   return source.match(new RegExp(`<key name="${name}"[^>]*>[\\s\\S]*?<\\/key>`))?.[0] ?? ''
 }
 
-function makeStoredSession({ recordingLimit = 20, privateMode = false, kernelError = null } = {}) {
+function makeStoredSession({ recordingLimit = 20, privateMode = false, coreError = null } = {}) {
   const settings = new FakeSettings({
     'recording-limit': recordingLimit,
     'private-mode': privateMode
@@ -105,7 +105,7 @@ function makeStoredSession({ recordingLimit = 20, privateMode = false, kernelErr
   const orchestrator = new ToasOrchestrator({
     settings,
     history,
-    kernel: new FakeKernel({ error: kernelError }),
+    core: new FakeCore({ error: coreError }),
     output: new FakePaster(),
     overlay: new FakeOverlay(),
     notifier: new FakeNotifier(),
@@ -162,7 +162,7 @@ test('saved recordings zero keeps successful text history but removes audio file
 })
 
 test('saved recordings zero keeps failure history but removes audio file', async () => {
-  const session = makeStoredSession({ recordingLimit: 0, kernelError: new Error('provider down') })
+  const session = makeStoredSession({ recordingLimit: 0, coreError: new Error('provider down') })
   session.orchestrator.begin()
   await session.orchestrator.end()
 
@@ -175,7 +175,7 @@ test('saved recordings zero keeps failure history but removes audio file', async
 })
 
 test('retained failed recording remains available for retry', async () => {
-  const session = makeStoredSession({ recordingLimit: 20, kernelError: new Error('provider down') })
+  const session = makeStoredSession({ recordingLimit: 20, coreError: new Error('provider down') })
   session.orchestrator.begin()
   await session.orchestrator.end()
 
@@ -225,7 +225,7 @@ test('private mode is snapshotted at the start of each live voice input', async 
   const orchestrator = new ToasOrchestrator({
     settings,
     history,
-    kernel: new FakeKernel(),
+    core: new FakeCore(),
     output: new FakePaster(),
     overlay: new FakeOverlay(),
     notifier: new FakeNotifier(),

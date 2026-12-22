@@ -9,7 +9,7 @@ import {
   switchProcessingProvider,
   writeProcessingConfig
 } from '../host/config.js'
-import { providers } from '../kernel/providers/registry.js'
+import { providers } from '../core/providers/registry.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 class FakeSettings {

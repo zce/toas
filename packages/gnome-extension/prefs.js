@@ -15,8 +15,8 @@ import {
   writeProcessingConfig
 } from './host/config.js'
 import { CUE_STYLES, DEFAULT_START_CUE, DEFAULT_END_CUE } from './host/earcon-synthesis.js'
-import { inspectSelection, secretKey } from './kernel/process.js'
-import { providers as providerRegistry } from './kernel/providers/registry.js'
+import { inspectSelection, secretKey } from './core/process.js'
+import { providers as providerRegistry } from './core/providers/registry.js'
 
 // Combo-row order for the "On refine failure" setting.
 const REFINE_ON_ERROR_VALUES = ['fallback', 'abort']

@@ -11,7 +11,7 @@ import { PushToTalkBinding } from './host/input.js'
 import { OnboardingManager } from './host/onboarding.js'
 import { ToasOrchestrator } from './host/orchestrator.js'
 import { TextPaster } from './host/output.js'
-import { KernelRunner } from './host/runner.js'
+import { CoreRunner } from './host/runner.js'
 import { ConfirmDialog } from './ui/dialog.js'
 import { ToasIndicator } from './ui/indicator.js'
 import { ShellOverlayView } from './ui/legacy-overlay.js'
@@ -53,7 +53,7 @@ export default class ToasExtension extends Extension {
       this._overlay = new ToasOverlayPresenter({
         view: this._matrixHud ? new MatrixOverlayView() : new ShellOverlayView()
       })
-      this._kernelRunner = new KernelRunner({ settings: this._settings })
+      this._coreRunner = new CoreRunner({ settings: this._settings })
       this._output = new TextPaster(this._settings)
       try {
         this._earcons = new EarconPlayer(this._settings)
@@ -67,7 +67,7 @@ export default class ToasExtension extends Extension {
       this._orchestrator = new ToasOrchestrator({
         settings: this._settings,
         history: this._history,
-        kernel: this._kernelRunner,
+        core: this._coreRunner,
         output: this._output,
         overlay: this._overlay,
         notifier,
@@ -92,7 +92,7 @@ export default class ToasExtension extends Extension {
         onOpenPreferences: () => this._openPreferences(),
         hasExistingHistory: () => this._history.list({ limit: 1 }).length > 0
       })
-      this._onboarding.maybeShowOnboarding(this._kernelRunner.primaryReady())
+      this._onboarding.maybeShowOnboarding(this._coreRunner.primaryReady())
 
       // Dialog creation can fail inside a broken Shell session; the rest of
       // the extension keeps working without a confirmation dialog.
@@ -146,8 +146,8 @@ export default class ToasExtension extends Extension {
     this._orchestrator?.destroy()
     this._orchestrator = null
 
-    this._kernelRunner?.destroy()
-    this._kernelRunner = null
+    this._coreRunner?.destroy()
+    this._coreRunner = null
 
     this._onboarding = null
     this._historyClipboard = null
@@ -189,7 +189,7 @@ export default class ToasExtension extends Extension {
   }
 
   _guardReadyToRecord() {
-    const ready = this._kernelRunner?.primaryReady() ?? false
+    const ready = this._coreRunner?.primaryReady() ?? false
     return !this._onboarding.guardUnconfigured(ready)
   }
 

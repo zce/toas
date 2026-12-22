@@ -2,7 +2,7 @@
 import Gio from 'gi://Gio'
 import GLib from 'gi://GLib'
 
-import { KernelRunner } from '../host/runner.js'
+import { CoreRunner } from '../host/runner.js'
 import { AttemptSignal } from '../host/transport.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
@@ -10,7 +10,7 @@ test('audio loading succeeds and refuses a cancelled attempt', async () => {
   const directory = GLib.dir_make_tmp('toas-runner-test-XXXXXX')
   const path = GLib.build_filenamev([directory, 'clip.wav'])
   GLib.file_set_contents(path, new Uint8Array([1, 2, 3]))
-  const runner = new KernelRunner({ settings: {} })
+  const runner = new CoreRunner({ settings: {} })
   const recording = { path, mimeType: 'audio/wav', sampleRate: 16000, durationMs: 100 }
 
   try {

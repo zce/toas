@@ -3,7 +3,7 @@
 
 import { recordingOutcomeCancelled, recordingOutcomeCaptureFailure, recordingOutcomeOk, recordingOutcomeShortTap } from '../host/audio.js'
 import { ToasOrchestrator } from '../host/orchestrator.js'
-import { FakeHistory, FakeKernel, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
+import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 class FakeSettings {
@@ -33,7 +33,7 @@ class FakeSettings {
 
 function makeOrchestrator({
   recorder = new FakeRecorder(),
-  kernel = new FakeKernel(),
+  core = new FakeCore(),
   output = new FakePaster(),
   history = new FakeHistory(),
   overlay = new FakeOverlay(),
@@ -45,7 +45,7 @@ function makeOrchestrator({
   const orchestrator = new ToasOrchestrator({
     settings,
     history,
-    kernel,
+    core,
     output,
     overlay,
     notifier,
@@ -53,7 +53,7 @@ function makeOrchestrator({
     onStateChanged: (name, message) => state.events.push({ state: name, message: message ?? '' })
   })
 
-  return { orchestrator, recorder, kernel, output, history, overlay, notifier, settings, state }
+  return { orchestrator, recorder, core, output, history, overlay, notifier, settings, state }
 }
 
 function waitFor(predicate, timeoutMs = 2000) {
@@ -87,7 +87,7 @@ test('orchestrator requires its runtime collaborators', () => {
   }
 
   expectTruthy(threw)
-  expectEqual(threw.message.includes('kernel'), true)
+  expectEqual(threw.message.includes('core'), true)
 })
 
 test('recording settings reach the recorder factory as named options', () => {
@@ -112,7 +112,7 @@ test('recording settings reach the recorder factory as named options', () => {
 
 test('normal live voice input records, processes, persists, and delivers once', async () => {
   const recording = { id: 'rec-1', path: '/tmp/rec-1.wav', durationMs: 4200, mimeType: 'audio/wav' }
-  const { orchestrator, recorder, kernel, output, history, overlay, state } = makeOrchestrator({
+  const { orchestrator, recorder, core, output, history, overlay, state } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) })
   })
 
@@ -121,7 +121,7 @@ test('normal live voice input records, processes, persists, and delivers once', 
 
   expectEqual(recorder.starts, 1)
   expectEqual(recorder.stops, 1)
-  expectEqual(kernel.calls.length, 1)
+  expectEqual(core.calls.length, 1)
   expectEqual(output.writes, ['hello'])
   expectEqual(history.appends.length, 1)
   expectEqual(history.appends[0].status, 'ok')
@@ -168,7 +168,7 @@ test('history separates audio, transcription, refine, usage, and tracing fields'
   ]
   const { orchestrator, history } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
-    kernel: new FakeKernel({ text: 'refined text', trace })
+    core: new FakeCore({ text: 'refined text', trace })
   })
 
   orchestrator.begin()
@@ -270,13 +270,13 @@ test('paste shortcut failure reports a manual-copy fallback without processing f
   orchestrator.destroy()
 })
 
-test('output target is captured before kernel processing starts', async () => {
+test('output target is captured before core processing starts', async () => {
   const recording = { id: 'rec-order', path: '/tmp/rec-order.wav', durationMs: 1000, mimeType: 'audio/wav' }
   const order = []
-  const kernel = new FakeKernel()
-  const originalRun = kernel.run.bind(kernel)
-  kernel.run = async (recordingArg, signal) => {
-    order.push('kernel')
+  const core = new FakeCore()
+  const originalRun = core.run.bind(core)
+  core.run = async (recordingArg, signal) => {
+    order.push('core')
     return await originalRun(recordingArg, signal)
   }
   const output = new FakePaster()
@@ -284,25 +284,25 @@ test('output target is captured before kernel processing starts', async () => {
 
   const { orchestrator } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
-    kernel,
+    core,
     output
   })
 
   orchestrator.begin()
   await orchestrator.end()
-  expectEqual(order, ['capture', 'kernel'])
+  expectEqual(order, ['capture', 'core'])
   orchestrator.destroy()
 })
 
 test('short tap returns to idle without processing, history, or notification', async () => {
-  const { orchestrator, kernel, output, history, notifier, state } = makeOrchestrator({
+  const { orchestrator, core, output, history, notifier, state } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeShortTap(210) })
   })
 
   orchestrator.begin()
   await orchestrator.end()
 
-  expectEqual(kernel.calls, [])
+  expectEqual(core.calls, [])
   expectEqual(output.writes, [])
   expectEqual(history.appends, [])
   expectEqual(notifier.notifications, [])
@@ -332,7 +332,7 @@ test('processing failure persists raw diagnostics but presents category guidance
   const error = Object.assign(new Error('HTTP 401: unauthorized token detail'), { category: 'authentication' })
   const { orchestrator, notifier, history } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
-    kernel: new FakeKernel({ error })
+    core: new FakeCore({ error })
   })
 
   orchestrator.begin()
@@ -356,7 +356,7 @@ test('cancelled processing is quiet and does not persist', async () => {
   const error = Object.assign(new Error('Request was cancelled'), { category: 'cancelled' })
   const { orchestrator, notifier, history, output } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
-    kernel: new FakeKernel({ error })
+    core: new FakeCore({ error })
   })
 
   orchestrator.begin()
@@ -373,7 +373,7 @@ test('refine fallback remains a successful delivery with a soft warning', async 
   const recording = { id: 'rec-refine', path: '/tmp/rec-refine.wav', durationMs: 3000, mimeType: 'audio/wav' }
   const { orchestrator, history, notifier } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
-    kernel: new FakeKernel({
+    core: new FakeCore({
       text: 'primary text',
       warning: { type: 'refine-failed', provider: 'mimo', message: 'refine provider down' }
     })
@@ -389,15 +389,15 @@ test('refine fallback remains a successful delivery with a soft warning', async 
 
 test('cancellation during processing aborts the attempt and deletes only live-owned audio', async () => {
   const recording = { id: 'rec-processing', path: '/tmp/rec-processing.wav', durationMs: 5000, mimeType: 'audio/wav' }
-  const { orchestrator, kernel, history, output } = makeOrchestrator({
+  const { orchestrator, core, history, output } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
-    kernel: new FakeKernel({ delayMs: 50 })
+    core: new FakeCore({ delayMs: 50 })
   })
 
   orchestrator.begin()
   const pending = orchestrator.end()
-  await waitFor(() => kernel.receivedSignals.length > 0)
-  const signal = kernel.receivedSignals[0]
+  await waitFor(() => core.receivedSignals.length > 0)
+  const signal = core.receivedSignals[0]
   orchestrator.cancel()
   await pending
 
@@ -427,7 +427,7 @@ test('cancel before stop yields no failure or history', async () => {
 
 test('double stop is idempotent', async () => {
   const recording = { id: 'rec-double', path: '/tmp/rec-double.wav', durationMs: 3000, mimeType: 'audio/wav' }
-  const { orchestrator, recorder, kernel } = makeOrchestrator({
+  const { orchestrator, recorder, core } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) })
   })
 
@@ -436,7 +436,7 @@ test('double stop is idempotent', async () => {
   await orchestrator.end()
 
   expectEqual(recorder.stops, 1)
-  expectEqual(kernel.calls.length, 1)
+  expectEqual(core.calls.length, 1)
   orchestrator.destroy()
 })
 
@@ -500,15 +500,15 @@ test('output failure does not create a second processing history row', async () 
 
 test('destroy aborts processing and deletes live-owned recording only', async () => {
   const recording = { id: 'rec-destroy', path: '/tmp/rec-destroy.wav', durationMs: 1000, mimeType: 'audio/wav' }
-  const { orchestrator, kernel, history } = makeOrchestrator({
+  const { orchestrator, core, history } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
-    kernel: new FakeKernel({ delayMs: 100 })
+    core: new FakeCore({ delayMs: 100 })
   })
 
   orchestrator.begin()
   const pending = orchestrator.end()
-  await waitFor(() => kernel.receivedSignals.length > 0)
-  const signal = kernel.receivedSignals[0]
+  await waitFor(() => core.receivedSignals.length > 0)
+  const signal = core.receivedSignals[0]
   orchestrator.destroy()
 
   expectEqual(signal.aborted, true)

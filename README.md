@@ -1,11 +1,11 @@
 # toas
 
 Talk Once, Act Smart. Voice input for the desktop, built around one shared
-processing kernel with host-specific packages.
+processing core with host-specific packages.
 
 ## Packages
 
-- [`packages/kernel`](packages/kernel) — runtime-agnostic transcription and
+- [`packages/core`](packages/core) — runtime-agnostic transcription and
   optional Refine processing, provider contracts, and error semantics.
 - [`packages/gnome-extension`](packages/gnome-extension) — GNOME Shell
   extension host for Fedora, GNOME, and Wayland.

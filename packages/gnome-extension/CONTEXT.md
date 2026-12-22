@@ -66,7 +66,7 @@ Refine prompt composition separates a lightweight default task from the content 
 
 The default task prompt is intentionally small. Its purpose is to help ordinary use cases behave predictably, not to prevent users from deliberately changing prompt behavior. Message roles represent task authority, not text authorship.
 
-The Kernel remains unaware of prompt roles or message arrays. It passes `input`, `context`, and `instructions` to the selected Processor. Provider-side code owns prompt composition and maps those semantic inputs to the Provider's wire format.
+The Core remains unaware of prompt roles or message arrays. It passes `input`, `context`, and `instructions` to the selected Processor. Provider-side code owns prompt composition and maps those semantic inputs to the Provider's wire format.
 
 For the current Chat Completions Providers, `system` contains only the lightweight default task prompt. A single `user` message contains optional `<instructions>` and `<context>` sections plus the required `<transcript>` section. The tags are simple, unescaped structural hints: they improve clarity for normal input but are not a security or containment boundary.
 
@@ -77,8 +77,8 @@ In short: `toas` structures prompts for clarity, not for containment.
 These names are used consistently across the code layout:
 
 - **Host**: the runtime-specific product shell (`packages/gnome-extension`): recording, Preferences, persistence, secrets, environment, Context text, output, notifications, history.
-- **Kernel**: runtime-agnostic processing orchestration (`packages/kernel/`), free of host and UI imports.
-- **Provider**: one cohesive service or protocol integration (`packages/kernel/providers/`).
+- **Core**: runtime-agnostic processing orchestration (`packages/core/`), free of host and UI imports.
+- **Provider**: one cohesive service or protocol integration (`packages/core/providers/`).
 - **Manifest**: a Provider's declarative fields and static discovery support. It is an upper bound, not effective runtime capability.
 - **Selection**: the Provider id, model identifier, and Provider-specific values chosen for one Processor. Model is a selection value, not a separate domain entity. Shared Provider-level values travel alongside a Selection as Provider values, not inside it.
 - **Resolved selection**: executable Provider configuration plus the explicit capabilities of one Selection.

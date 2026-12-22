@@ -29,7 +29,7 @@ function listJs(directory) {
 }
 
 const rootModules = ['extension.js', 'prefs.js']
-const files = [...rootModules, ...listJs('host'), ...listJs('kernel'), ...listJs('ui')]
+const files = [...rootModules, ...listJs('host'), ...listJs('core'), ...listJs('ui')]
 const decoder = new TextDecoder()
 
 const removedPaths = [
@@ -49,7 +49,7 @@ const removedPaths = [
   'attempt-signal.js',
   'orchestrator.js',
   'onboarding.js',
-  'kernel-runner.js',
+  'core-runner.js',
   'uninstall.sh',
   'ui/overlay-presenter.js',
   'ui/shell-overlay-view.js',
@@ -73,10 +73,10 @@ test('every relative JavaScript import resolves', () => {
   }
 })
 
-test('runtime-agnostic kernel does not import Host or UI modules', () => {
-  const kernelFiles = ['kernel/process.js', ...listJs('kernel/providers')]
+test('runtime-agnostic core does not import Host or UI modules', () => {
+  const coreFiles = ['core/process.js', ...listJs('core/providers')]
 
-  for (const file of kernelFiles) {
+  for (const file of coreFiles) {
     const source = decoder.decode(Gio.File.new_for_path(`${root}/${file}`).load_contents(null)[1])
     for (const match of source.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
       expectTruthy(!match[1].includes('/host/') && !match[1].includes('/ui/'), `${file} must stay runtime-agnostic: ${match[1]}`)

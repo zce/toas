@@ -6,7 +6,7 @@ import { recordingOutcomeOk } from '../host/audio.js'
 import { ToasOrchestrator } from '../host/orchestrator.js'
 import {
   FakeHistory,
-  FakeKernel,
+  FakeCore,
   FakeNotifier,
   FakeOverlay,
   FakePaster,
@@ -71,7 +71,7 @@ function create({ startEnabled = true, endEnabled = true, duration = 12 } = {}) 
     cues,
     overlay,
     history: new FakeHistory(),
-    kernel: new FakeKernel(),
+    core: new FakeCore(),
     output: new FakePaster(),
     notifier: new FakeNotifier(),
     recorderFactory: options => {

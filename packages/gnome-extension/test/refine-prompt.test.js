@@ -1,8 +1,8 @@
 // Refine prompt composition: system/user role separation and
 // verbatim user content.
 
-import { mimoProvider } from '../kernel/providers/mimo.js'
-import { openaiCompatibleProvider } from '../kernel/providers/openai.js'
+import { mimoProvider } from '../core/providers/mimo.js'
+import { openaiCompatibleProvider } from '../core/providers/openai.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 const INSTRUCTIONS = 'Make this concise.\nKeep technical details.'

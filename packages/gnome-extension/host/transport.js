@@ -9,7 +9,7 @@ import Soup from 'gi://Soup?version=3.0'
 // Minimal cancellation signal for processing attempts.
 //
 // GJS does not provide AbortController/AbortSignal, so the Host carries its
-// own signal with the tiny surface the Kernel and HttpTransport rely on:
+// own signal with the tiny surface the Core and HttpTransport rely on:
 // `aborted`, `abort()`, addEventListener/removeEventListener('abort').
 // The composition root creates one per attempt; cancelling or destroying the
 // orchestrator aborts it.

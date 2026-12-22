@@ -1,8 +1,8 @@
-# kernel
+# core
 
-Runtime-agnostic processing kernel shared by toas hosts.
+Runtime-agnostic processing core shared by toas hosts.
 
-The kernel owns the primary audio-to-text step, the optional Refine step,
+The core owns the primary audio-to-text step, the optional Refine step,
 provider resolution and validation, shared error categories, and Context
 handling. It has no GNOME, Gio, Soup, or OpenCode imports.
 
@@ -20,4 +20,4 @@ Hosts provide the runtime seams:
 - `error.js` — stable processing error categories
 
 Host packages consume this source without adding host assumptions to the
-kernel.
+core.

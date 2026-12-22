@@ -2,12 +2,12 @@
 // recording or delivery side effects.
 
 import { ToasOrchestrator } from '../host/orchestrator.js'
-import { FakeHistory, FakeKernel, FakeNotifier, FakeOverlay, FakePaster } from './fakes.js'
+import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster } from './fakes.js'
 import { expectEqual, run, test } from './harness.js'
 
 function makeOrchestrator({
   history,
-  kernel = new FakeKernel(),
+  core = new FakeCore(),
   recorderFactory = () => {
     throw new Error('retry must not create a recorder')
   }
@@ -15,7 +15,7 @@ function makeOrchestrator({
   return new ToasOrchestrator({
     settings: { get_boolean: () => false },
     history,
-    kernel,
+    core,
     output: new FakePaster(),
     overlay: new FakeOverlay(),
     notifier: new FakeNotifier(),
@@ -53,12 +53,12 @@ test('retry processes retained audio and appends an attempt without recording or
   const history = new FakeHistory()
   const entry = original()
   history.entries.push(entry)
-  const kernel = new FakeKernel({ text: 'retried text' })
-  const orchestrator = makeOrchestrator({ history, kernel })
+  const core = new FakeCore({ text: 'retried text' })
+  const orchestrator = makeOrchestrator({ history, core })
 
   const attempt = await orchestrator.retry(entry)
 
-  expectEqual(kernel.calls.length, 1)
+  expectEqual(core.calls.length, 1)
   expectEqual(attempt.status, 'ok')
   expectEqual(attempt.retryOf, entry.id)
   expectEqual(attempt.text, 'retried text')
@@ -73,7 +73,7 @@ test('retry failure appends categorized stage error and preserves the original',
   const entry = original('orig-2')
   history.entries.push(entry)
   const failure = Object.assign(new Error('DNS lookup detail'), { category: 'network' })
-  const orchestrator = makeOrchestrator({ history, kernel: new FakeKernel({ error: failure }) })
+  const orchestrator = makeOrchestrator({ history, core: new FakeCore({ error: failure }) })
 
   const attempt = await orchestrator.retry(entry)
 
@@ -124,12 +124,12 @@ test('destroy during retry aborts processing without deleting retained audio', a
   const history = new FakeHistory()
   const entry = original('orig-destroy')
   history.entries.push(entry)
-  const kernel = new FakeKernel({ delayMs: 100 })
-  const orchestrator = makeOrchestrator({ history, kernel })
+  const core = new FakeCore({ delayMs: 100 })
+  const orchestrator = makeOrchestrator({ history, core })
 
   const pending = orchestrator.retry(entry)
-  await waitFor(() => kernel.receivedSignals.length > 0)
-  const signal = kernel.receivedSignals[0]
+  await waitFor(() => core.receivedSignals.length > 0)
+  const signal = core.receivedSignals[0]
   orchestrator.destroy()
   const attempt = await pending
 

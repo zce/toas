@@ -312,7 +312,7 @@ The top-bar `Clear History` action asks for confirmation and is disabled while r
 
 ### Processing architecture
 
-Voice processing runs through a small runtime-agnostic kernel with pluggable providers.
+Voice processing runs through a small runtime-agnostic core with pluggable providers.
 
 A voice input resolves to an ephemeral plan of one or two physical steps:
 

@@ -4,7 +4,7 @@
 
 import GLib from 'gi://GLib'
 
-import { createProcessor, processingError, resolveSelection } from '../kernel/process.js'
+import { createProcessor, processingError, resolveSelection } from '../core/process.js'
 import { SoupHttpTransport } from './transport.js'
 import { wavHeader } from './wav.js'
 
@@ -123,7 +123,7 @@ function isObject(value) {
 }
 
 // Executes the current configuration with environment-variable fallbacks
-// filled in. Produces the immutable per-run view the Kernel receives.
+// filled in. Produces the immutable per-run view the Core receives.
 export function snapshotProcessingConfig(settings, providers) {
   const config = readProcessingConfig(settings, providers)
 

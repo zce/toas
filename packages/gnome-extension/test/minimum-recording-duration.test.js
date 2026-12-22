@@ -2,7 +2,7 @@
 
 import { AudioRecorder, DEFAULT_MINIMUM_RECORDING_DURATION_MS, RecorderOutcomeKind, resolveMinimumRecordingDuration } from '../host/audio.js'
 import { ToasOrchestrator } from '../host/orchestrator.js'
-import { FakeHistory, FakeKernel, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
+import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
 import { expectEqual, run, test } from './harness.js'
 
 function stoppedRecorderForDuration(durationMs, { sampleRate = 16000, minimumDurationMs = DEFAULT_MINIMUM_RECORDING_DURATION_MS } = {}) {
@@ -55,7 +55,7 @@ test('host resolves configured duration before constructing the recorder', () =>
       get_uint: key => (key === 'minimum-recording-duration' ? 800 : 0)
     },
     history: new FakeHistory(),
-    kernel: new FakeKernel(),
+    core: new FakeCore(),
     output: new FakePaster(),
     overlay: new FakeOverlay(),
     notifier: new FakeNotifier(),

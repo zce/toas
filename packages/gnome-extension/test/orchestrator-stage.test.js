@@ -26,7 +26,7 @@ class FakeSettings {
   }
 }
 
-class StageKernel {
+class StageCore {
   async run(_recording, _signal, onStage) {
     onStage?.('refine')
     return {
@@ -48,7 +48,7 @@ test('live overlay follows recording, transcription, refine, and insertion stage
   const orchestrator = new ToasOrchestrator({
     settings: new FakeSettings(),
     history: new FakeHistory(),
-    kernel: new StageKernel(),
+    core: new StageCore(),
     output: new FakePaster(),
     overlay,
     notifier: new FakeNotifier(),

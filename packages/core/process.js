@@ -1,4 +1,4 @@
-// Runtime-agnostic processing kernel.
+// Runtime-agnostic processing core.
 // A plan is one primary audio-to-text Step plus an optional Refine text Step.
 // Provider selection resolves before Processor creation or I/O, and
 // cancellation never degrades into a fallback result.

@@ -1,10 +1,10 @@
 // Cross-provider Processor behavior: shared status classification,
 // cancellation handling, and malformed-response errors.
 
-import { doubaoProvider } from '../kernel/providers/doubao.js'
-import { mimoProvider } from '../kernel/providers/mimo.js'
-import { openaiCompatibleProvider, openaiProvider } from '../kernel/providers/openai.js'
-import { qwenProvider } from '../kernel/providers/qwen.js'
+import { doubaoProvider } from '../core/providers/doubao.js'
+import { mimoProvider } from '../core/providers/mimo.js'
+import { openaiCompatibleProvider, openaiProvider } from '../core/providers/openai.js'
+import { qwenProvider } from '../core/providers/qwen.js'
 import { expectEqual, run, test } from './harness.js'
 
 const encoder = new TextEncoder()

@@ -1,7 +1,7 @@
 // Refine failure policy end to end through the real registry.
 
-import { process as kernelProcess, secretKey } from '../kernel/process.js'
-import { providers } from '../kernel/providers/registry.js'
+import { process as coreProcess, secretKey } from '../core/process.js'
+import { providers } from '../core/providers/registry.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 const encoder = new TextEncoder()
@@ -35,7 +35,7 @@ class FakeTransport {
 
 test('refine configuration failure obeys fallback policy', async () => {
   const transport = new FakeTransport()
-  const result = await kernelProcess({
+  const result = await coreProcess({
     config: {
       primary: {
         provider: 'qwen',

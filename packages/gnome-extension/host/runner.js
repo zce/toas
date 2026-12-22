@@ -1,8 +1,8 @@
 import Gio from 'gi://Gio'
 import GLib from 'gi://GLib'
 
-import { process as runKernel } from '../kernel/process.js'
-import { providers as registry } from '../kernel/providers/registry.js'
+import { process as runCore } from '../core/process.js'
+import { providers as registry } from '../core/providers/registry.js'
 import { primaryReady, snapshotContext, snapshotProcessingConfig, snapshotProviderSecrets } from './config.js'
 import { SoupHttpTransport } from './transport.js'
 
@@ -12,9 +12,9 @@ Gio._promisify(Gio.File.prototype, 'load_bytes_async', 'load_bytes_finish')
 // rejects recordings the recorder would never produce.
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024
 
-// Host-side seam to the Kernel: snapshots the current configuration, loads
+// Host-side seam to the Core: snapshots the current configuration, loads
 // the recording, and runs one processing attempt on a shared Soup session.
-export class KernelRunner {
+export class CoreRunner {
   constructor({ settings, providers = registry }) {
     this._settings = settings
     this._providers = providers
@@ -32,7 +32,7 @@ export class KernelRunner {
     const context = snapshotContext(this._settings)
     const audio = await this._loadAudio(recording, signal)
 
-    return await runKernel({
+    return await runCore({
       config,
       audio,
       context,

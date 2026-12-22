@@ -1,14 +1,14 @@
-// Kernel behavior tests for the runtime-agnostic processing seam.
+// Core behavior tests for the runtime-agnostic processing seam.
 // No network and no GNOME runtime are required.
 
-import { filterContext, process as kernelProcess, normalizeContext, secretKey } from '../kernel/process.js'
-import { providers as registry } from '../kernel/providers/registry.js'
+import { filterContext, process as coreProcess, normalizeContext, secretKey } from '../core/process.js'
+import { providers as registry } from '../core/providers/registry.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 const providers = new Map(registry)
 
-function runKernel(args) {
-  return kernelProcess({ ...args, providers })
+function runCore(args) {
+  return coreProcess({ ...args, providers })
 }
 
 const AUDIO = { kind: 'audio', base64: 'aW5zZXJ0LWF1ZGlv', mimeType: 'audio/wav', sampleRate: 16000, durationMs: 1000 }
@@ -113,7 +113,7 @@ const SECRETS = {
 
 test('qwen only: disabled refine makes exactly one call and one trace entry', async () => {
   const transport = new FakeTransport({ responses: [dashscopeResponse('hello world')] })
-  const result = await runKernel({
+  const result = await runCore({
     config: baseConfig({ provider: 'qwen' }),
     audio: AUDIO,
     context: CONTEXT,
@@ -136,7 +136,7 @@ test('qwen to mimo: refine runs the configured provider in order', async () => {
   const transport = new FakeTransport({
     responses: [dashscopeResponse('raw transcript'), chatResponse('refined text', { model: 'mimo-text' })]
   })
-  const result = await runKernel({
+  const result = await runCore({
     config: {
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
       refine: {
@@ -172,7 +172,7 @@ test('mimo refine endpoint that already carries the path is never double-appende
   const transport = new FakeTransport({
     responses: [dashscopeResponse('raw transcript'), chatResponse('refined text')]
   })
-  await runKernel({
+  await runCore({
     config: {
       providers: { mimo: { endpoint: 'https://token-plan-cn.xiaomimimo.com/v1/chat/completions' } },
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
@@ -198,7 +198,7 @@ test('mimo refine endpoint with trailing slashes gets a single path appended', a
   const transport = new FakeTransport({
     responses: [dashscopeResponse('raw transcript'), chatResponse('refined text')]
   })
-  await runKernel({
+  await runCore({
     config: {
       providers: { mimo: { endpoint: 'https://token-plan-cn.xiaomimimo.com/v1/' } },
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
@@ -224,7 +224,7 @@ test('mimo to openai: cross-provider composition has no special casing', async (
   const transport = new FakeTransport({
     responses: [chatResponse('mimo primary'), chatResponse('openai refined')]
   })
-  const result = await runKernel({
+  const result = await runCore({
     config: {
       primary: { provider: 'mimo', values: { model: 'mimo-v2.5-asr', language: 'auto' } },
       refine: {
@@ -255,7 +255,7 @@ test('mimo to mimo: one shared credential source, independent models', async () 
   const transport = new FakeTransport({
     responses: [chatResponse('primary out'), chatResponse('refine out')]
   })
-  const result = await runKernel({
+  const result = await runCore({
     config: {
       primary: { provider: 'mimo', values: { model: 'mimo-v2.5-asr' } },
       refine: {
@@ -284,7 +284,7 @@ test('mimo to mimo: one shared credential source, independent models', async () 
 
 test('empty context is valid', async () => {
   const transport = new FakeTransport({ responses: [dashscopeResponse('ok')] })
-  const result = await runKernel({
+  const result = await runCore({
     config: baseConfig({ provider: 'qwen' }),
     audio: AUDIO,
     context: { terms: [], passages: [] },
@@ -304,7 +304,7 @@ test('role-specific deadlines preserve Refine timeout fallback', async () => {
       { throw: Object.assign(new Error('Request timed out'), { category: 'timeout' }) }
     ]
   })
-  const result = await runKernel({
+  const result = await runCore({
     config: {
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
       refine: {
@@ -332,7 +332,7 @@ test('refine fallback returns primary text with warning and failed trace', async
   const transport = new FakeTransport({
     responses: [dashscopeResponse('primary text'), { status: 500, headers: {}, body: encodeBody({}) }]
   })
-  const result = await runKernel({
+  const result = await runCore({
     config: {
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
       refine: {
@@ -364,7 +364,7 @@ test('refine abort fails the whole attempt', async () => {
   })
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: {
         primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
         refine: {
@@ -395,7 +395,7 @@ test('primary failure fails the attempt with zero refine calls', async () => {
   })
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: {
         primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
         refine: {
@@ -425,7 +425,7 @@ test('invalid primary config makes zero calls before any I/O', async () => {
   const transport = new FakeTransport()
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: {
         primary: { provider: 'qwen', values: {} },
         refine: { enabled: false }
@@ -449,7 +449,7 @@ test('missing primary secret fails resolution without calls', async () => {
   const transport = new FakeTransport({ responses: [dashscopeResponse('x')] })
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: baseConfig({ provider: 'qwen' }),
       audio: AUDIO,
       context: CONTEXT,
@@ -470,7 +470,7 @@ test('no-text primary response is a safe failure category', async () => {
   const transport = new FakeTransport({ responses: [dashscopeResponse('')] })
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: baseConfig({ provider: 'qwen' }),
       audio: AUDIO,
       context: CONTEXT,
@@ -502,7 +502,7 @@ test('ASR silence answer (400, no words) is no-text, not a service error', async
   })
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: {
         primary: { provider: 'qwen', values: { model: 'qwen-audio-3.0-asr-flash' } },
         refine: { enabled: false }
@@ -533,7 +533,7 @@ test('other 400 answers stay service-category errors', async () => {
   })
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: {
         primary: { provider: 'qwen', values: { model: 'qwen-audio-3.0-asr-flash' } },
         refine: { enabled: false }
@@ -562,7 +562,7 @@ test('cancelled signal aborts before any call', async () => {
   const transport = new FakeTransport()
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: baseConfig({ provider: 'qwen' }),
       audio: AUDIO,
       context: CONTEXT,
@@ -616,7 +616,7 @@ test('cancel during refine never converts into a fallback warning', async () => 
 
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: {
         primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
         refine: {
@@ -643,7 +643,7 @@ test('cancel during refine never converts into a fallback warning', async () => 
 
 test('context is delivered verbatim only to roles that support it', async () => {
   const transport = new FakeTransport({ responses: [chatResponse('p'), chatResponse('r')] })
-  await runKernel({
+  await runCore({
     config: {
       primary: { provider: 'mimo', values: { model: 'mimo-v2.5-asr' } },
       refine: {
@@ -704,7 +704,7 @@ test('trace and warnings never carry credentials or context contents', async () 
   const transport = new FakeTransport({
     responses: [dashscopeResponse('primary text'), { status: 500, headers: {}, body: encodeBody({ secret: 'leak' }) }]
   })
-  const result = await runKernel({
+  const result = await runCore({
     config: {
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
       refine: {
@@ -741,7 +741,7 @@ test('provider behavior is identical through an interchangeable transport', asyn
     }
   }
   const transport = new OtherTransport()
-  const result = await runKernel({
+  const result = await runCore({
     config: baseConfig({ provider: 'qwen' }),
     audio: AUDIO,
     context: CONTEXT,
@@ -757,7 +757,7 @@ test('provider behavior is identical through an interchangeable transport', asyn
 test('Qwen Audio 3.1, 3.0 and Fun-ASR share the same endpoint and envelope', async () => {
   for (const model of ['qwen-audio-3.1-asr-flash', 'qwen-audio-3.0-asr-flash', 'fun-asr-flash-2026-06-15']) {
     const transport = new FakeTransport({ responses: [asr3Response('asr3 text')] })
-    const result = await runKernel({
+    const result = await runCore({
       config: {
         primary: { provider: 'qwen', values: { model } },
         refine: { enabled: false }
@@ -783,7 +783,7 @@ test('Qwen Audio 3.1, 3.0 and Fun-ASR share the same endpoint and envelope', asy
 
 test('free-text Qwen model IDs use the same Audio-ASR request, never an alternative endpoint', async () => {
   const transport = new FakeTransport({ responses: [asr3Response('custom model')] })
-  const result = await runKernel({
+  const result = await runCore({
     config: {
       primary: { provider: 'qwen', values: { model: 'next-audio-asr' } },
       refine: { enabled: false }
@@ -810,7 +810,7 @@ test('an unsupported Qwen model is rejected by the upstream API, not guessed loc
   })
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: {
         primary: { provider: 'qwen', values: { model: 'not-an-asr-model' } },
         refine: { enabled: false }
@@ -833,7 +833,7 @@ test('resolved input capabilities, not Provider identity, decide product suitabi
   const transport = new FakeTransport()
   let threw = null
   try {
-    await runKernel({
+    await runCore({
       config: {
         providers: {},
         primary: { provider: 'openai', values: { model: 'gpt-4o-mini' } },

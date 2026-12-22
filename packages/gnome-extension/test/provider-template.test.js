@@ -1,6 +1,6 @@
 // Provider base template behavior with a scoped test double.
 
-import { Provider } from '../kernel/providers/provider.js'
+import { Provider } from '../core/providers/provider.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 class ScopedProvider extends Provider {

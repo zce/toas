@@ -32,9 +32,9 @@ export class FakeRecorder {
   }
 }
 
-// Kernel stand-in: replays a scripted result or error after an optional
+// Core stand-in: replays a scripted result or error after an optional
 // delay, and records every call so tests can assert ordering and signals.
-export class FakeKernel {
+export class FakeCore {
   constructor({ text = 'hello', error = null, warning = null, trace = null, delayMs = 0 } = {}) {
     this.text = text
     this.error = error

@@ -1,6 +1,6 @@
-// Kernel stage signals and step ordering.
+// Core stage signals and step ordering.
 
-import { process as kernelProcess } from '../kernel/process.js'
+import { process as coreProcess } from '../core/process.js'
 import { expectEqual, run, test } from './harness.js'
 
 function provider({ inputs, instructions, text, events, name }) {
@@ -61,7 +61,7 @@ test('refine stage signal occurs after primary and before refine execution', asy
     ]
   ])
 
-  const result = await kernelProcess({
+  const result = await coreProcess({
     config: {
       primary: { provider: 'primary', values: {} },
       refine: {
@@ -100,7 +100,7 @@ test('disabled refine emits no refine stage signal', async () => {
     ]
   ])
 
-  await kernelProcess({
+  await coreProcess({
     config: {
       primary: { provider: 'primary', values: {} },
       refine: { enabled: false }

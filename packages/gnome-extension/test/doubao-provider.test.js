@@ -1,7 +1,7 @@
 // Doubao Provider contract: manifest resolution, Context encoding,
 // and the Speech API business-status handling.
 
-import { doubaoProvider } from '../kernel/providers/doubao.js'
+import { doubaoProvider } from '../core/providers/doubao.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 const encoder = new TextEncoder()

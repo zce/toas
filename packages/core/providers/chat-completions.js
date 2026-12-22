@@ -1,5 +1,5 @@
 // Shared Chat Completions protocol support.
-// Wire shapes stay inside Provider modules; nothing here leaks to the Kernel domain.
+// Wire shapes stay inside Provider modules; nothing here leaks to the Core domain.
 // This module must not import GNOME/GI libraries.
 
 import { cancelledError, processingError, serviceErrorFromHttpStatus } from '../error.js'

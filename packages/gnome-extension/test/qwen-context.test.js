@@ -1,6 +1,6 @@
 // Qwen's one synchronous Audio-ASR protocol accepts user-provided model IDs.
 
-import { qwenProvider } from '../kernel/providers/qwen.js'
+import { qwenProvider } from '../core/providers/qwen.js'
 import { expectEqual, run, test } from './harness.js'
 
 const encoder = new TextEncoder()

@@ -1,7 +1,7 @@
 // Provider contract and selection-resolved capability checks.
 
-import { Provider } from '../kernel/providers/provider.js'
-import { providers } from '../kernel/providers/registry.js'
+import { Provider } from '../core/providers/provider.js'
+import { providers } from '../core/providers/registry.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 const PRESENT = { key: true }

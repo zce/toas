@@ -2,7 +2,7 @@
 
 import { recordingOutcomeOk } from '../host/audio.js'
 import { ToasOrchestrator } from '../host/orchestrator.js'
-import { FakeHistory, FakeKernel, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
+import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
 import { expectEqual, run, test } from './harness.js'
 
 function makeOrchestrator({ monitorIndex = null } = {}) {
@@ -24,7 +24,7 @@ function makeOrchestrator({ monitorIndex = null } = {}) {
   const orchestrator = new ToasOrchestrator({
     settings: {},
     history: new FakeHistory(),
-    kernel: new FakeKernel(),
+    core: new FakeCore(),
     output: paster,
     overlay,
     notifier: new FakeNotifier(),
