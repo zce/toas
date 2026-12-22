@@ -54,6 +54,10 @@ export class ToasOrchestrator {
     this._abortSignal = null
   }
 
+  get state() {
+    return this._state
+  }
+
   toggle() {
     if (this._state === 'idle') {
       this.begin()
@@ -62,7 +66,7 @@ export class ToasOrchestrator {
     }
   }
 
-  begin() {
+  begin(options = {}) {
     if (this._state !== 'idle') {
       return
     }
@@ -72,6 +76,7 @@ export class ToasOrchestrator {
     const run = {
       time: new Date().toISOString(),
       private: Boolean(this._settings?.get_boolean?.('private-mode')),
+      external: options.external ?? null,
       recorder: null,
       recording: null,
       ownsRecording: false,
@@ -156,8 +161,10 @@ export class ToasOrchestrator {
     }
 
     if (outcome.kind === RecorderOutcomeKind.SHORT_TAP || outcome.kind === RecorderOutcomeKind.CANCELLED) {
+      const status = outcome.kind === RecorderOutcomeKind.SHORT_TAP ? 'empty' : 'cancelled'
       this._finishRun(run)
       this._transition('idle')
+      this._finishExternal(run, { status })
       return
     }
 
@@ -177,13 +184,15 @@ export class ToasOrchestrator {
     // cancellations and capture failures are all silent.
     this._cues?.play('end')
 
-    if (outcome.kind === RecorderOutcomeKind.SIZE_LIMIT) {
+    if (outcome.kind === RecorderOutcomeKind.SIZE_LIMIT && !run.external) {
       this._notifier.notify('Recording limit reached', 'The recording hit its cap, so it was cut off and is being processed.')
     }
 
     // The window focused when recording stops owns this delivery. Capture it
     // before config/audio loading or provider I/O can yield to another window.
-    this._output.captureFocusedWindow()
+    if (!run.external) {
+      this._output.captureFocusedWindow()
+    }
     await this._processLive(run)
   }
 
@@ -203,6 +212,13 @@ export class ToasOrchestrator {
 
     run.result = result
     this._persistLive(run, 'ok')
+
+    if (run.external) {
+      this._finishRun(run)
+      this._transition('idle')
+      this._finishExternal(run, { status: 'ok', text: result.text })
+      return
+    }
 
     const insert = Boolean(this._settings?.get_boolean?.('auto-paste'))
     this._transition(insert ? 'outputting' : 'copying')
@@ -317,6 +333,7 @@ export class ToasOrchestrator {
     run?.recorder?.cancel()
     this._finishRun(run)
     this._transition('idle')
+    this._finishExternal(run, { status: 'cancelled' })
   }
 
   clearHistory() {
@@ -342,9 +359,11 @@ export class ToasOrchestrator {
     if (!presentation) {
       this._finishRun(run)
       this._transition('idle')
+      this._finishExternal(run, { status: 'cancelled' })
       return
     }
 
+    const external = Boolean(run.external)
     console.error(`[toas] ${error?.stack ?? error}`)
     if (run.recording) {
       this._persistLive(run, 'error', failure)
@@ -352,7 +371,14 @@ export class ToasOrchestrator {
 
     this._finishRun(run)
     this._presentError(presentation)
-    this._notifier.notify(presentation.summary, presentation.guidance)
+    this._finishExternal(run, {
+      status: 'error',
+      summary: presentation.summary,
+      guidance: presentation.guidance
+    })
+    if (!external) {
+      this._notifier.notify(presentation.summary, presentation.guidance)
+    }
   }
 
   _failRetry(run, originalEntry, error) {
@@ -459,6 +485,19 @@ export class ToasOrchestrator {
     return entry
   }
 
+  _finishExternal(run, outcome) {
+    const external = run?.external
+    if (!external) {
+      return
+    }
+    run.external = null
+    try {
+      external.done(outcome)
+    } catch (error) {
+      console.error(`[toas] External result delivery failed: ${error?.message ?? error}`)
+    }
+  }
+
   _presentError(presentation) {
     this._state = 'idle'
     this._overlay.render('error', presentation.summary)
@@ -501,12 +540,13 @@ export class ToasOrchestrator {
   }
 
   destroy() {
+    const run = this._run
     this._onStateChanged = null
     this._cues?.cancel()
     this._abortSignal?.abort()
     this._output?.cancel()
-    this._run?.recorder?.cancel()
-    this._finishRun(this._run)
+    run?.recorder?.cancel()
+    this._finishRun(run)
 
     this._kernel = null
     this._output = null
@@ -517,6 +557,7 @@ export class ToasOrchestrator {
     this._settings = null
     this._abortSignal = null
     this._state = 'idle'
+    this._finishExternal(run, { status: 'cancelled' })
   }
 }
 

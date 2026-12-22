@@ -44,6 +44,10 @@ _Avoid_: Incognito, Do not track
 A voice input started while Private mode is on. It is snapshotted as private at start, so flipping the switch mid-processing does not change what that run retains.
 _Avoid_: Anonymous voice input
 
+**External voice input**:
+A voice input started by another desktop application through `toas`'s D-Bus service. It uses the same recording, processing, history, overlay, and retention settings as a local voice input, but returns its result to the calling client instead of inserting it into the focused application.
+_Avoid_: API session, remote voice input
+
 ## Context semantics
 
 Context has one product meaning: user-provided reference text that helps the selected Provider interpret the current input. `capabilities.context: true` means a resolved selection can represent that meaning through a documented native capability without redefining Context.
@@ -76,7 +80,7 @@ In short: `toas` structures prompts for clarity, not for containment.
 
 These names are used consistently across the code layout:
 
-- **Host**: the runtime-specific product shell (GNOME Shell extension): recording, Preferences, persistence, secrets, environment, Context text, output, notifications, history.
+- **Host**: the runtime-specific product shell (GNOME Shell extension): recording, Preferences, persistence, secrets, environment, Context text, output, notifications, history, and the external D-Bus control service.
 - **Kernel**: runtime-agnostic processing orchestration (`kernel/`), free of GNOME imports.
 - **Provider**: one cohesive service or protocol integration (`kernel/providers/`).
 - **Manifest**: a Provider's declarative fields and static discovery support. It is an upper bound, not effective runtime capability.

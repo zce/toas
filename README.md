@@ -435,6 +435,35 @@ not restore it. Rich or image clipboard content cannot be restored through
 When **Insert automatically** is disabled, the result stays on the clipboard as the
 deliverable.
 
+### External control
+
+While enabled, the extension owns `me.zce.Toas` on the session bus at `/me/zce/Toas`.
+The name's presence indicates that the extension is active and listening for
+external control requests.
+
+| Member | Signature | Purpose |
+| --- | --- | --- |
+| `Start` | `() -> (b started, s message)` | Start one external voice input. Returns `false` with a user-facing reason when `toas` is busy, unconfigured, or unavailable. |
+| `Stop` | `() -> ()` | Stop the active external recording and start processing. |
+| `Cancel` | `() -> ()` | Discard the active external recording or processing without a failure notice. |
+| `Status` | `() -> (s state)` | Report `idle`, `recording`, or `processing`. |
+| `TextReady` | signal `(s text)` | Final text for the external voice input. |
+| `Failed` | signal `(s summary, s guidance)` | User-facing failure summary and next action. |
+| `Cancelled` | signal `()` | The external voice input ended without a result. |
+
+External voice inputs use the same recording, History, Private mode, sound cues,
+and overlay pipeline as shortcut or top-bar voice inputs, but return their result
+through the signals above instead of inserting it into the focused window. They
+still follow the current Private mode and retention settings. `toas` emits the
+terminal signal only after returning to `idle` and does not send a desktop
+notification for an external failure.
+
+Keep the calling bus connection open for the duration of the voice input; if it
+disconnects while its run is active, `toas` cancels it. External `Stop` and `Cancel`
+only affect an active external run; local shortcut and top-bar recordings are
+unaffected, and `Start` rejects while any voice input is active. External
+processing is non-streaming: partial text is not emitted.
+
 </details>
 
 ## Debug

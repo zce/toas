@@ -4,6 +4,7 @@ import St from 'gi://St'
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 
+import { ToasDbusService } from './host/dbus.js'
 import { EarconPlayer } from './host/earcons.js'
 import { presentFailure } from './host/feedback.js'
 import { extractText, HistoryStore } from './host/history.js'
@@ -82,6 +83,11 @@ export default class ToasExtension extends Extension {
       })
 
       this._overlay.setOnCancelRequested?.(() => this._orchestrator?.cancel())
+      this._dbus = new ToasDbusService({
+        orchestrator: this._orchestrator,
+        canStart: () => this._externalReadiness()
+      })
+      this._dbus.enable()
       this._hudChangedId = this._settings.connect('changed::experimental-matrix-hud', () =>
         this._syncOverlayView()
       )
@@ -133,6 +139,9 @@ export default class ToasExtension extends Extension {
   _teardown() {
     this._inputBinding?.destroy()
     this._inputBinding = null
+
+    this._dbus?.disable()
+    this._dbus = null
 
     if (this._privateModeChangedId && this._settings) {
       this._settings.disconnect(this._privateModeChangedId)
@@ -191,6 +200,17 @@ export default class ToasExtension extends Extension {
   _guardReadyToRecord() {
     const ready = this._kernelRunner?.primaryReady() ?? false
     return !this._onboarding.guardUnconfigured(ready)
+  }
+
+  _externalReadiness() {
+    const ready = this._kernelRunner?.primaryReady() ?? false
+    if (ready) {
+      return { ok: true, message: '' }
+    }
+    return {
+      ok: false,
+      message: 'Toas is not configured yet. Add a provider API key in Toas Preferences.'
+    }
   }
 
   _setPrivateMode(enabled) {
