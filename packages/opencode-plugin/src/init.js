@@ -104,6 +104,20 @@ module.exports = plugin.defineWindow((ctx) => {
   });
   settingsContribution = ctx.AddSettingsPage(settings.spec());
 
+  // In OpenCode 1.22, composer.toolbar slot content is cached with the composer
+  // toolbar region and does not rebuild on ScriptSignal.Fire alone. Blurring an
+  // unrendered plugin editor asks the host for its Redraw request (bumping this
+  // plugin's contribution scopes) with no focus or text side effects, so the
+  // mic slot refreshes immediately on every phase change.
+  const redrawEditor = ctx.CreateEditor("");
+  changed.Connect(() => {
+    try {
+      redrawEditor.Blur();
+    } catch {
+      // Redraw is best-effort; state changes still apply on the next host event.
+    }
+  });
+
   function runController(promise) {
     Promise.resolve(promise).catch(logError);
   }

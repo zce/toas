@@ -3394,6 +3394,12 @@ module.exports = plugin.defineWindow((ctx) => {
     onError: logError
   });
   settingsContribution = ctx.AddSettingsPage(settings.spec());
+  const redrawEditor = ctx.CreateEditor("");
+  changed.Connect(() => {
+    try {
+      redrawEditor.Blur();
+    } catch {}
+  });
   function runController(promise) {
     Promise.resolve(promise).catch(logError);
   }
