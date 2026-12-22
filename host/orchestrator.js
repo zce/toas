@@ -87,15 +87,17 @@ export class ToasOrchestrator {
       captureEnabled: false
     }
 
-    this._overlay.setMonitor(this._output.getFocusedMonitorIndex())
-    this._overlay.setPrivate(run.private)
-    const captureInitiallyMuted = Boolean(this._cues)
+    if (!run.external) {
+      this._overlay.setMonitor(this._output.getFocusedMonitorIndex())
+      this._overlay.setPrivate(run.private)
+    }
+    const captureInitiallyMuted = !run.external && Boolean(this._cues)
     // Construct the recorder before the UI and sound are activated. If this
     // fails, no start cue or visible recording state is left behind.
     run.recorder = this._recorderFactory({
       recordingsDirectory: this._history.recordingsDirectory,
       onLevel: level => {
-        if (this._run === run && this._state === 'recording') {
+        if (this._run === run && this._state === 'recording' && !run.external) {
           this._overlay.setLevel(level)
         }
       },
@@ -106,12 +108,14 @@ export class ToasOrchestrator {
     })
 
     this._run = run
-    this._overlay.resetLevels()
-    this._transition('recording')
+    if (!run.external) {
+      this._overlay.resetLevels()
+    }
+    this._transition('recording', '', Boolean(run.external))
 
     // Start cue and visual entry share the same turn. Discard microphone PCM
     // until the cue and hardware buffer allowance have elapsed.
-    const gateMs = this._cues?.play('start') ?? 0
+    const gateMs = run.external ? 0 : (this._cues?.play('start') ?? 0)
     if (!gateMs && captureInitiallyMuted) {
       run.recorder.unmute()
     }
@@ -152,7 +156,7 @@ export class ToasOrchestrator {
     // already captured PCM, so do not play the end cue until it has
     // completely stopped; otherwise the cue can enter the tail of the WAV.
     if (run.captureEnabled) {
-      this._transition('transcribing')
+      this._transition('transcribing', '', Boolean(run.external))
     }
 
     let outcome
@@ -169,7 +173,7 @@ export class ToasOrchestrator {
     if (outcome.kind === RecorderOutcomeKind.SHORT_TAP || outcome.kind === RecorderOutcomeKind.CANCELLED) {
       const status = outcome.kind === RecorderOutcomeKind.SHORT_TAP ? 'empty' : 'cancelled'
       this._finishRun(run)
-      this._transition('idle')
+      this._transition('idle', '', Boolean(run.external))
       this._finishExternal(run, { status })
       return
     }
@@ -183,12 +187,14 @@ export class ToasOrchestrator {
     run.ownsRecording = true
 
     if (!run.captureEnabled) {
-      this._transition('transcribing')
+      this._transition('transcribing', '', Boolean(run.external))
     }
 
     // Only a valid completed capture earns the stop cue. Short taps,
     // cancellations and capture failures are all silent.
-    this._cues?.play('end')
+    if (!run.external) {
+      this._cues?.play('end')
+    }
 
     if (outcome.kind === RecorderOutcomeKind.SIZE_LIMIT && !run.external) {
       this._notifier.notify('Recording limit reached', 'The recording hit its cap, so it was cut off and is being processed.')
@@ -221,7 +227,7 @@ export class ToasOrchestrator {
 
     if (run.external) {
       this._finishRun(run)
-      this._transition('idle')
+      this._transition('idle', '', true)
       this._finishExternal(run, { status: 'ok', text: result.text })
       return
     }
@@ -318,7 +324,7 @@ export class ToasOrchestrator {
         if (stage !== 'refine' || signal.aborted || this._run !== run) {
           return
         }
-        this._transition('refining')
+        this._transition('refining', '', Boolean(run.external))
       })
     } finally {
       if (this._abortSignal === signal) {
@@ -332,13 +338,15 @@ export class ToasOrchestrator {
       return
     }
 
-    this._cues?.cancel()
     const run = this._run
+    if (!run?.external) {
+      this._cues?.cancel()
+    }
     this._abortSignal?.abort()
     this._output.cancel()
     run?.recorder?.cancel()
     this._finishRun(run)
-    this._transition('idle')
+    this._transition('idle', '', Boolean(run?.external))
     this._finishExternal(run, { status: 'cancelled' })
   }
 
@@ -356,7 +364,7 @@ export class ToasOrchestrator {
 
     // If capture itself failed, stop the start/stop cue immediately. A
     // failure must not keep sounding like a successful recording boundary.
-    if (stage === 'recording') {
+    if (stage === 'recording' && !run.external) {
       this._cues?.cancel()
     }
 
@@ -364,7 +372,7 @@ export class ToasOrchestrator {
     const presentation = presentFailure(failure, stage)
     if (!presentation) {
       this._finishRun(run)
-      this._transition('idle')
+      this._transition('idle', '', Boolean(run.external))
       this._finishExternal(run, { status: 'cancelled' })
       return
     }
@@ -376,7 +384,7 @@ export class ToasOrchestrator {
     }
 
     this._finishRun(run)
-    this._presentError(presentation)
+    this._presentError(presentation, external)
     this._finishExternal(run, {
       status: 'error',
       summary: presentation.summary,
@@ -504,14 +512,20 @@ export class ToasOrchestrator {
     }
   }
 
-  _presentError(presentation) {
+  _presentError(presentation, headless = false) {
     this._state = 'idle'
+    if (headless) {
+      return
+    }
     this._overlay.render('error', presentation.summary)
     this._onStateChanged?.('error', presentation.summary)
   }
 
-  _transition(state, message = '') {
+  _transition(state, message = '', headless = false) {
     this._state = state
+    if (headless) {
+      return
+    }
     this._overlay.render(state, message)
     this._onStateChanged?.(state, message)
   }

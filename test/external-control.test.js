@@ -30,7 +30,8 @@ class FakeSettings {
 function makeOrchestrator({
   recorder = new FakeRecorder(),
   kernel = new FakeKernel(),
-  settings = new FakeSettings()
+  settings = new FakeSettings(),
+  cues = null
 } = {}) {
   const collaborators = {
     settings,
@@ -39,6 +40,7 @@ function makeOrchestrator({
     output: new FakePaster(),
     overlay: new FakeOverlay(),
     notifier: new FakeNotifier(),
+    cues,
     recorderFactory: () => recorder
   }
   const orchestrator = new ToasOrchestrator(collaborators)
@@ -71,11 +73,22 @@ function waitFor(predicate, timeoutMs = 2000) {
   })
 }
 
-test('external run returns text without pasting or notifying', async () => {
+test('external run is headless and returns text without pasting or notifying', async () => {
   const recording = { id: 'rec-ext', path: '/tmp/rec-ext.wav', durationMs: 3000, mimeType: 'audio/wav' }
-  const { orchestrator, output, notifier, history, kernel } = makeOrchestrator({
+  const cuesPlayed = []
+  const cues = {
+    play(kind) {
+      cuesPlayed.push(kind)
+      return 300
+    },
+    cancel() {
+      cuesPlayed.push('cancel')
+    }
+  }
+  const { orchestrator, output, notifier, history, kernel, overlay } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
-    kernel: new FakeKernel({ text: 'external words' })
+    kernel: new FakeKernel({ text: 'external words' }),
+    cues
   })
   const { control, events } = makeControl(orchestrator)
 
@@ -88,6 +101,10 @@ test('external run returns text without pasting or notifying', async () => {
 
   expectEqual(events, [['text', 'external words']])
   expectEqual(control.state, 'idle')
+  expectEqual(overlay.states, [])
+  expectEqual(overlay.monitors, [])
+  expectEqual(overlay.resets, 0)
+  expectEqual(cuesPlayed, [])
   expectEqual(output.writes, [])
   expectEqual(notifier.notifications, [])
   expectEqual(history.appends.length, 1)
@@ -120,7 +137,7 @@ test('external run honors private mode and returns text', async () => {
 test('external processing failure returns presentation without pasting or notifying', async () => {
   const recording = { id: 'rec-ext-error', path: '/tmp/rec-ext-error.wav', durationMs: 3000, mimeType: 'audio/wav' }
   const error = Object.assign(new Error('HTTP 401'), { category: 'authentication' })
-  const { orchestrator, output, notifier } = makeOrchestrator({
+  const { orchestrator, output, notifier, overlay } = makeOrchestrator({
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
     kernel: new FakeKernel({ error })
   })
@@ -133,6 +150,7 @@ test('external processing failure returns presentation without pasting or notify
   expectEqual(events, [
     ['failed', 'Provider authentication failed', 'Open Settings and update the API key for this provider.']
   ])
+  expectEqual(overlay.states, [])
   expectEqual(output.writes, [])
   expectEqual(notifier.notifications, [])
   orchestrator.destroy()

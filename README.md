@@ -451,13 +451,13 @@ external control requests.
 | `Failed` | signal `(s summary, s guidance)` | User-facing failure summary and next action. |
 | `Cancelled` | signal `()` | The external voice input ended without a result. |
 
-External voice inputs use the same recording, History, Private mode, sound cues,
-and overlay pipeline as shortcut or top-bar voice inputs, but return their result
-through the signals above instead of inserting it into the focused window. They
-still follow the current Private mode and retention settings. `toas` emits the
-terminal signal only after returning to `idle`, does not send a desktop
-notification for an external failure, and sends terminal signals only to the bus
-connection that called `Start`.
+External voice inputs are headless: they reuse the same recording, History, and
+Private mode, but do not show the overlay/HUD, update the top-bar indicator, or
+play recording cues. They return their result through the signals above instead of
+inserting it into the focused window and still follow the current Private mode and
+retention settings. `toas` emits the terminal signal only after returning to
+`idle`, does not send a desktop notification for an external failure, and sends
+terminal signals only to the bus connection that called `Start`.
 
 Subscribe to the signals before calling `Start` and use the same bus connection for
 the whole voice input. Keep it open: disconnecting cancels the active external

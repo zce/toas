@@ -45,7 +45,7 @@ A voice input started while Private mode is on. It is snapshotted as private at 
 _Avoid_: Anonymous voice input
 
 **External voice input**:
-A voice input started by another desktop application through `toas`'s D-Bus service. It uses the same recording, processing, history, overlay, and retention settings as a local voice input, but returns its result to the calling client instead of inserting it into the focused application.
+A voice input started by another desktop application through `toas`'s D-Bus service. It uses the same recording, processing, history, and retention settings as a local voice input, but runs headless (no overlay/HUD, top-bar indicator changes, or recording cues) and returns its result to the calling client instead of inserting it into the focused application.
 _Avoid_: API session, remote voice input
 
 ## Context semantics
