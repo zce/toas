@@ -50,6 +50,7 @@ const removedPaths = [
   'orchestrator.js',
   'onboarding.js',
   'core-runner.js',
+  'install.sh',
   'uninstall.sh',
   'ui/overlay-presenter.js',
   'ui/shell-overlay-view.js',

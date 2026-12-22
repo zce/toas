@@ -141,10 +141,11 @@ The online installer needs `curl` and `tar`. The extension installer checks for
 
 ### Local install
 
+From the repository root:
+
 ```bash
 sudo dnf install pipewire-utils glib2
-cd packages/gnome-extension
-./install.sh
+./docs/install.sh
 ```
 
 If GNOME does not immediately discover the extension, log out and back in, then run:

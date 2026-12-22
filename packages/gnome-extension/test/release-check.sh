@@ -12,7 +12,7 @@ done
 for path in extension.js prefs.js prefs.css stylesheet.css metadata.json; do
   [ -f "$path" ] || { echo "missing $path"; rc=1; }
 done
-for path in lib uninstall.sh; do
+for path in lib install.sh uninstall.sh; do
   [ ! -e "$path" ] || { echo "unexpected legacy path: $path"; rc=1; }
 done
 [ "$rc" -eq 0 ] && echo "ok"
