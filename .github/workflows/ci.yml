@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gnome-extension:
+    name: GNOME extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gir1.2-soup-3.0 \
+            gjs \
+            libglib2.0-bin
+
+      - name: Check shell scripts
+        run: bash -n docs/install.sh docs/uninstall.sh
+
+      - name: Run release checks
+        working-directory: packages/gnome-extension
+        run: ./test/release-check.sh
