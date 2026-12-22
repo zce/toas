@@ -2313,25 +2313,32 @@ class SecretStore {
 }
 
 // src/settings.js
-var FIELD_WIDTH = 280;
-var MULTILINE_WIDTH = 360;
-var SELECT_WIDTH = 220;
+var FIELD_WIDTH = 220;
 var SECRET_DEBOUNCE_MS = 450;
-var ALERT = Object.freeze({
+var ROW_TITLE = Object.freeze({
   size: 13,
-  weight: "regular",
-  lineHeight: 20,
-  color: "status-danger",
-  role: "alert",
+  weight: "medium",
+  lineHeight: 16,
+  tracking: -0.04,
+  color: "text-chrome",
   wrap: true
 });
-var WARNING = Object.freeze({
+var ROW_DESCRIPTION = Object.freeze({
   size: 13,
   weight: "regular",
-  lineHeight: 20,
-  color: "status-warning",
-  role: "status",
+  lineHeight: 18,
+  color: "text-muted",
   wrap: true
+});
+var CALLOUT_TEXT = Object.freeze({
+  size: 13,
+  weight: "regular",
+  lineHeight: 18,
+  color: "text-chrome",
+  wrap: true,
+  grow: 1,
+  shrink: true,
+  minW: 0
 });
 var NOTE = Object.freeze({
   size: 12,
@@ -2702,11 +2709,12 @@ function createSettingsPage({
       buildContextSection(config, inspection),
       buildAudioSection()
     ];
-    return ui.col({ key: "toas-settings", w: "full", gap: 16 }, sections);
+    return ui.col({ key: "toas-settings", w: "full", gap: 32 }, sections);
   }
   function buildPrimarySection(config, inspection) {
     const providerId = config.primary.provider;
     const provider = providers.get(providerId);
+    const invalid = invalidPaths(inspection.primary.issues);
     const rows = [];
     rows.push(row("toas-primary-provider", i18n.T("settings.primary.provider.title"), i18n.T("settings.primary.provider.description"), selectControl("toas-primary-provider-select", i18n.T("settings.primary.provider.title"), providerId, providerIdsFor(providers, "audio").map((id) => ({
       value: id,
@@ -2717,21 +2725,20 @@ function createSettingsPage({
         if (field.inputs !== undefined && !field.inputs.includes("audio")) {
           continue;
         }
-        rows.push(buildSelectionRow("primary", providerId, "audio", config, field));
+        rows.push(buildSelectionRow("primary", providerId, "audio", config, field, invalid));
       }
       for (const field of provider.manifest.fields || []) {
-        rows.push(buildProviderFieldRow("primary", providerId, config, field));
+        rows.push(buildProviderFieldRow("primary", providerId, field, invalid));
       }
     }
     const children = [
       ui.settingsList({ key: "toas-primary-list", title: i18n.T("settings.primary.title") }, rows)
     ];
     if (inspection.primary.issues.length > 0) {
-      children.push(ui.text(i18n.T("settings.primary.issues", {
-        message: inspection.primary.issues[0].message
-      }), ALERT));
+      const message = issueMessages(inspection.primary.issues, providerId, "primary", "audio");
+      children.push(callout("toas-primary-callout", "warning", i18n.T("settings.primary.issues", { message })));
     }
-    return ui.col({ key: "toas-primary-section", w: "full", gap: 8 }, children);
+    return ui.col({ key: "toas-primary-section", w: "full", gap: 12 }, children);
   }
   function buildRefineSection(config, inspection) {
     const rows = [];
@@ -2748,6 +2755,7 @@ function createSettingsPage({
     if (config.refine.enabled) {
       const providerId = config.refine.provider;
       const provider = providers.get(providerId);
+      const invalid = invalidPaths(inspection.refine.issues);
       rows.push(row("toas-refine-provider", i18n.T("settings.refine.provider.title"), i18n.T("settings.refine.provider.description"), selectControl("toas-refine-provider-select", i18n.T("settings.refine.provider.title"), providerId, providerIdsFor(providers, "text", true).map((id) => ({
         value: id,
         label: providers.get(id)?.manifest?.label ?? id
@@ -2757,21 +2765,21 @@ function createSettingsPage({
           if (field.inputs !== undefined && !field.inputs.includes("text")) {
             continue;
           }
-          rows.push(buildSelectionRow("refine", providerId, "text", config, field));
+          rows.push(buildSelectionRow("refine", providerId, "text", config, field, invalid));
         }
         if (providerId !== config.primary.provider) {
           for (const field of provider.manifest.fields || []) {
-            rows.push(buildProviderFieldRow("refine", providerId, config, field));
+            rows.push(buildProviderFieldRow("refine", providerId, field, invalid));
           }
         }
       }
-      rows.push(row("toas-refine-instructions", i18n.T("settings.refine.instructions.title"), i18n.T("settings.refine.instructions.description"), ui.field({
+      rows.push(stackedRow("toas-refine-instructions", i18n.T("settings.refine.instructions.title"), i18n.T("settings.refine.instructions.description"), ui.field({
         key: "toas-refine-instructions-field",
         editor: instructionsEditor,
         label: i18n.T("settings.refine.instructions.title"),
         placeholder: i18n.T("settings.refine.instructions.placeholder"),
         multiline: true,
-        w: MULTILINE_WIDTH,
+        w: "full",
         minH: 96,
         maxH: 220
       })));
@@ -2788,33 +2796,32 @@ function createSettingsPage({
       ui.settingsList({ key: "toas-refine-list", title: i18n.T("settings.refine.title") }, rows)
     ];
     if (config.refine.enabled && inspection.refine.issues.length > 0) {
-      children.push(ui.text(i18n.T("settings.refine.issues", {
-        message: inspection.refine.issues[0].message
-      }), config.refine.onError === "abort" ? ALERT : WARNING));
+      const message = issueMessages(inspection.refine.issues, config.refine.provider, "refine", "text");
+      children.push(callout("toas-refine-callout", config.refine.onError === "abort" ? "danger" : "warning", i18n.T("settings.refine.issues", { message })));
     }
-    return ui.col({ key: "toas-refine-section", w: "full", gap: 8 }, children);
+    return ui.col({ key: "toas-refine-section", w: "full", gap: 12 }, children);
   }
   function buildContextSection(config, inspection) {
     const rows = [
-      row("toas-context", i18n.T("settings.context.title"), i18n.T("settings.context.description"), ui.field({
+      stackedRow("toas-context", i18n.T("settings.context.title"), i18n.T("settings.context.description"), ui.field({
         key: "toas-context-field",
         editor: contextEditor,
         label: i18n.T("settings.context.title"),
         placeholder: i18n.T("settings.context.placeholder"),
         multiline: true,
-        w: MULTILINE_WIDTH,
-        minH: 80,
-        maxH: 200
+        w: "full",
+        minH: 96,
+        maxH: 220
       }))
     ];
     const contextSupported = Boolean(inspection.primary.capabilities?.context || config.refine.enabled && inspection.refine.capabilities?.context);
     const children = [
-      ui.settingsList({ key: "toas-context-list", title: i18n.T("settings.context.title") }, rows)
+      ui.settingsList({ key: "toas-context-list", title: i18n.T("settings.context.sectionTitle") }, rows)
     ];
     if (!contextSupported) {
       children.push(ui.text(i18n.T("settings.context.unused"), NOTE));
     }
-    return ui.col({ key: "toas-context-section", w: "full", gap: 8 }, children);
+    return ui.col({ key: "toas-context-section", w: "full", gap: 12 }, children);
   }
   function buildAudioSection() {
     const quality = resolveAudioQuality(audioQualityStore.Get());
@@ -2829,20 +2836,20 @@ function createSettingsPage({
         key: "toas-min-duration-field",
         editor: minDurationEditor,
         label: i18n.T("settings.audio.minDuration.title"),
-        w: 120,
-        mono: true
+        w: 120
       }))
     ];
-    return ui.col({ key: "toas-audio-section", w: "full", gap: 8 }, [
+    return ui.col({ key: "toas-audio-section", w: "full", gap: 12 }, [
       ui.settingsList({ key: "toas-audio-list", title: i18n.T("settings.audio.title") }, rows)
     ]);
   }
-  function buildSelectionRow(role, providerId, input, config, field) {
+  function buildSelectionRow(role, providerId, input, config, field, invalidPaths) {
     const section = role === "primary" ? "primary" : "refine";
     const id = "toas-" + section + "-" + field.key;
     const label = fieldLabel(field);
     const description = fieldDescription(field);
     const choices = Array.isArray(field.choices) ? field.choices : [];
+    const invalid = invalidPaths.has("values." + field.key);
     if (choices.length > 0) {
       const current = String(config[role].values[field.key] ?? field.default ?? "");
       return row(id, label, description, selectControl(id + "-select", label, current, choices.map((choice) => ({
@@ -2858,21 +2865,25 @@ function createSettingsPage({
       key: editorKeyToNodeKey(selectionEditorKey(role, providerId, field.key)),
       editor: getEditor(selectionEditorKey(role, providerId, field.key)),
       label,
-      w: FIELD_WIDTH
+      w: FIELD_WIDTH,
+      ...invalid ? { invalid: true } : {}
     }));
   }
-  function buildProviderFieldRow(section, providerId, config, field) {
+  function buildProviderFieldRow(section, providerId, field, invalidPaths) {
     const id = "toas-" + section + "-" + field.key;
     const label = fieldLabel(field);
+    const invalid = invalidPaths.has("providers." + providerId + "." + field.key);
     if (field.type === "secret") {
       const configured = secretStore.has(providerId, field.key);
-      return row(id, label, configured ? i18n.T("settings.secret.stored") : i18n.T("settings.secret.missing"), ui.field({
+      const description = configured ? i18n.T("settings.secret.stored") : invalid ? i18n.T("settings.secret.missingRequired") : i18n.T("settings.secret.missing");
+      return row(id, label, description, ui.field({
         key: editorKeyToNodeKey(secretEditorKey(providerId, field.key)),
         editor: getEditor(secretEditorKey(providerId, field.key)),
         label,
         placeholder: i18n.T("settings.secret.placeholder"),
         secure: true,
-        w: FIELD_WIDTH
+        w: FIELD_WIDTH,
+        ...invalid ? { invalid: true } : {}
       }));
     }
     const description = field.type === "url" && field.key === "endpoint" ? i18n.T("settings.field.endpoint.description") : undefined;
@@ -2881,7 +2892,8 @@ function createSettingsPage({
       editor: getEditor(providerEditorKey(providerId, field.key)),
       label,
       placeholder: field.default !== undefined ? String(field.default) : undefined,
-      w: FIELD_WIDTH
+      w: FIELD_WIDTH,
+      ...invalid ? { invalid: true } : {}
     }));
   }
   function switchProvider(role, nextProviderId) {
@@ -2917,19 +2929,111 @@ function createSettingsPage({
     }
     return ui.settingsRow(props, control);
   }
+  function stackedRow(id, title, description, control) {
+    const copy = [ui.text(title, ROW_TITLE)];
+    if (description) {
+      copy.push(ui.text(description, ROW_DESCRIPTION));
+    }
+    return ui.col({ key: "setting-" + id, w: "full", gap: 12, py: 20 }, [
+      ui.col({ w: "full", gap: 4 }, copy),
+      control
+    ]);
+  }
+  function callout(id, tone, message) {
+    const danger = tone === "danger";
+    return ui.row({
+      key: id,
+      w: "full",
+      gap: 8,
+      align: "start",
+      px: 12,
+      py: 10,
+      radius: 6,
+      fill: danger ? "status-danger-bg" : "status-warning-bg",
+      role: danger ? "alert" : "status"
+    }, [
+      ui.icon("circle-exclamation", {
+        size: 16,
+        color: danger ? "status-danger" : "status-warning",
+        shrink: false
+      }),
+      ui.text(message, CALLOUT_TEXT)
+    ]);
+  }
   function selectControl(key, label, value, options, onChange) {
     return ui.select({
       key,
       label,
       value,
       options,
-      w: SELECT_WIDTH,
       onChange: (event) => {
         if (event && typeof event.value === "string") {
           onChange(event.value);
         }
       }
     });
+  }
+  function invalidPaths(issues) {
+    const paths = new Set;
+    for (const issue of issues || []) {
+      if (issue && typeof issue === "object" && typeof issue.path === "string") {
+        paths.add(issue.path);
+      }
+    }
+    return paths;
+  }
+  function issueMessages(issues, providerId, role, input) {
+    const provider = providers.get(providerId);
+    const messages = [];
+    const seen = new Set;
+    for (const issue of issues || []) {
+      const message = describeIssue(issue, provider, providerId, role, input);
+      if (!message || seen.has(message)) {
+        continue;
+      }
+      seen.add(message);
+      messages.push(message);
+      if (messages.length >= 3) {
+        break;
+      }
+    }
+    return messages.join(" ");
+  }
+  function describeIssue(issue, provider, providerId, role, input) {
+    const providerLabel = provider?.manifest?.label ?? providerId ?? "";
+    if (!issue || typeof issue !== "object") {
+      return i18n.T("settings.issues.check", { provider: providerLabel });
+    }
+    const code = typeof issue.code === "string" ? issue.code : "";
+    const path = typeof issue.path === "string" ? issue.path : "";
+    let field = null;
+    if (path.startsWith("providers.") && provider) {
+      const key = path.split(".").pop();
+      field = (provider.manifest.fields || []).find((item) => item.key === key) || null;
+    } else if (path.startsWith("values.") && provider) {
+      const key = path.slice("values.".length);
+      const fields = provider.manifest.selectionFields || [];
+      field = fields.find((item) => item.key === key && (item.inputs === undefined || item.inputs.includes(input))) || fields.find((item) => item.key === key) || null;
+    }
+    if (code === "required") {
+      if (field) {
+        return i18n.T("settings.issues.required", {
+          provider: providerLabel,
+          field: fieldLabel(field)
+        });
+      }
+      return i18n.T("settings.issues.incomplete", { provider: providerLabel });
+    }
+    if (code === "invalid" && field) {
+      if (field.key === "endpoint") {
+        return i18n.T("settings.issues.endpointInvalid", { provider: providerLabel });
+      }
+      return i18n.T("settings.issues.invalid", {
+        provider: providerLabel,
+        field: fieldLabel(field)
+      });
+    }
+    return i18n.T("settings.issues.check", { provider: providerLabel });
   }
   function dispose() {
     disposed = true;

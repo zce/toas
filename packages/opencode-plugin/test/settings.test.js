@@ -122,6 +122,16 @@ function findRow(root, id) {
   return found;
 }
 
+function collectText(node) {
+  const parts = [];
+  walk(node, (item) => {
+    if (item.kind === "text" && typeof item.content === "string") {
+      parts.push(item.content);
+    }
+  });
+  return parts.join(" ");
+}
+
 function createFakeSecrets(initial = {}) {
   const map = new Map(Object.entries(initial));
   return {
@@ -136,14 +146,14 @@ function createFakeSecrets(initial = {}) {
   };
 }
 
-async function createPage() {
+async function createPage(initialSecrets = { "providers.qwen.key": "stored-key" }) {
   const configStore = createValueStore({});
   const contextStore = createValueStore("");
   const audioQualityStore = createValueStore("standard");
   const minDurationStore = createValueStore(600);
   const changed = createSignal();
   const errors = [];
-  const fakeSecrets = createFakeSecrets({ "providers.qwen.key": "stored-key" });
+  const fakeSecrets = createFakeSecrets(initialSecrets);
   const secretStore = new SecretStore({ secrets: fakeSecrets, providers });
   const editors = [];
   const ui = createUi();
@@ -157,7 +167,15 @@ async function createPage() {
       },
     },
     i18n: {
-      T: (key, args) => (args && args.message ? key + ":" + args.message : key),
+      T: (key, args) => {
+        if (!args) {
+          return key;
+        }
+        const values = Object.entries(args)
+          .map(([name, value]) => name + "=" + value)
+          .join(",");
+        return key + "(" + values + ")";
+      },
       Locale: () => ({ id: "en" }),
       Has: () => true,
     },
@@ -225,10 +243,16 @@ describe("settings page", () => {
     expect(keyRow.props.description).toBe("settings.secret.stored");
 
     expect(findRow(root, "toas-refine-enabled").control.props.checked).toBe(false);
-    expect(findRow(root, "toas-refine-instructions")).toBeNull();
+    expect(findByKey(root, "setting-toas-refine-instructions")).toBeNull();
     expect(findRow(root, "toas-audio-quality").control.props.value).toBe("standard");
     expect(findRow(root, "toas-min-duration").control.props.editor.Text()).toBe("600");
-    expect(findRow(root, "toas-context").control.props.editor.Text()).toBe("");
+    expect(findRow(root, "toas-min-duration").control.props.mono).toBeUndefined();
+    const contextRow = findByKey(root, "setting-toas-context");
+    const contextField = findByKey(root, "toas-context-field");
+    expect(contextRow).not.toBeNull();
+    expect(contextField.props.w).toBe("full");
+    expect(contextField.props.editor.Text()).toBe("");
+    expect(findByKey(root, "toas-primary-callout")).toBeNull();
   });
 
   test("switches providers and edits selection, refine, context, and audio settings", async () => {
@@ -256,9 +280,10 @@ describe("settings page", () => {
     findRow(root, "toas-refine-enabled").control.props.onChange({ checked: true });
     expect(h.configStore.Get().refine.enabled).toBe(true);
     root = h.render();
-    const instructionsRow = findRow(root, "toas-refine-instructions");
-    expect(instructionsRow).not.toBeNull();
-    const instructionsEditor = instructionsRow.control.props.editor;
+    expect(findByKey(root, "setting-toas-refine-instructions")).not.toBeNull();
+    const instructionsField = findByKey(root, "toas-refine-instructions-field");
+    expect(instructionsField.props.w).toBe("full");
+    const instructionsEditor = instructionsField.props.editor;
     instructionsEditor.Focus();
     instructionsEditor.SetText("custom instructions");
     expect(h.configStore.Get().refine.instructions).toBe("custom instructions");
@@ -266,8 +291,10 @@ describe("settings page", () => {
 
     findRow(root, "toas-refine-on-error").control.props.onChange({ value: "abort" });
     expect(h.configStore.Get().refine.onError).toBe("abort");
+    root = h.render();
+    expect(findByKey(root, "toas-refine-callout")).not.toBeNull();
 
-    const contextEditor = findRow(root, "toas-context").control.props.editor;
+    const contextEditor = findByKey(root, "toas-context-field").props.editor;
     contextEditor.Focus();
     contextEditor.SetText("Glossary");
     expect(h.contextStore.Get()).toBe("Glossary");
@@ -308,6 +335,55 @@ describe("settings page", () => {
     expect(h.fakeSecrets.map.has("providers.qwen.key")).toBe(false);
     expect(h.secretStore.has("qwen", "key")).toBe(false);
     root = h.render();
-    expect(findRow(root, "toas-primary-key").props.description).toBe("settings.secret.missing");
+    expect(findRow(root, "toas-primary-key").props.description).toBe(
+      "settings.secret.missingRequired"
+    );
+    expect(findByKey(root, "toas-primary-callout")).not.toBeNull();
+  });
+
+  test("localizes validation callouts and marks invalid fields", async () => {
+    const h = await createPage({});
+    let root = h.render();
+
+    const calloutNode = findByKey(root, "toas-primary-callout");
+    expect(calloutNode).not.toBeNull();
+    expect(calloutNode.props.fill).toBe("status-warning-bg");
+    const calloutCopy = collectText(calloutNode);
+    expect(calloutCopy).toContain("settings.primary.issues");
+    expect(calloutCopy).toContain("settings.issues.required");
+    expect(calloutCopy).toContain("provider=Qwen");
+    expect(calloutCopy).toContain("field=settings.field.apiKey");
+    expect(calloutCopy).not.toContain("Qwen API key is required");
+
+    const keyRow = findRow(root, "toas-primary-key");
+    expect(keyRow.control.props.invalid).toBe(true);
+    expect(keyRow.props.description).toBe("settings.secret.missingRequired");
+
+    const endpointEditor = findRow(root, "toas-primary-endpoint").control.props.editor;
+    endpointEditor.Focus();
+    endpointEditor.SetText("http://insecure.test");
+    endpointEditor.Blur();
+    root = h.render();
+    expect(collectText(findByKey(root, "toas-primary-callout"))).toContain(
+      "settings.issues.endpointInvalid"
+    );
+    expect(findRow(root, "toas-primary-endpoint").control.props.invalid).toBe(true);
+
+    const keyEditor = findRow(root, "toas-primary-key").control.props.editor;
+    keyEditor.Focus();
+    keyEditor.SetText("sk-test");
+    keyEditor.Blur();
+    await flushMicrotasks(12);
+    root = h.render();
+    expect(findRow(root, "toas-primary-key").control.props.invalid).toBeUndefined();
+    expect(collectText(findByKey(root, "toas-primary-callout"))).toContain(
+      "settings.issues.endpointInvalid"
+    );
+
+    endpointEditor.Focus();
+    endpointEditor.SetText("");
+    endpointEditor.Blur();
+    root = h.render();
+    expect(findByKey(root, "toas-primary-callout")).toBeNull();
   });
 });
