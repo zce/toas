@@ -20,6 +20,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const Http = ctx.GetService("Http");
   const I18n = ctx.GetService("I18n");
   const Layout = ctx.GetService("Layout");
+  const Menu = ctx.GetService("Menu");
   const Secrets = ctx.GetService("Secrets");
   const Sessions = ctx.GetService("Sessions");
   const Store = ctx.GetService("Store");
@@ -98,6 +99,7 @@ module.exports = plugin.defineWindow((ctx) => {
     secretStore,
     changed,
     toast: Toast,
+    menu: Menu,
     onError: logError,
   });
   settingsContribution = ctx.AddSettingsPage(settings.spec());

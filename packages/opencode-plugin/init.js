@@ -2368,6 +2368,7 @@ function createSettingsPage({
   secretStore,
   changed,
   toast,
+  menu,
   onError = null
 }) {
   const { configStore, contextStore, audioQualityStore, minDurationStore } = stores;
@@ -2687,16 +2688,8 @@ function createSettingsPage({
     });
     secretChains.set(chainKey, next);
   }
-  function renderPage(view, props) {
-    return view.Memo("toas-settings-page", [
-      configStore.Version(),
-      contextStore.Version(),
-      audioQualityStore.Version(),
-      minDurationStore.Version(),
-      changed.Version(),
-      i18n.Locale().id,
-      props?.target ?? ""
-    ].join("|"), () => buildPage());
+  function renderPage() {
+    return buildPage();
   }
   function buildPage() {
     const config = normalizeProcessingConfig(configStore.Get(), providers);
@@ -2961,17 +2954,54 @@ function createSettingsPage({
     ]);
   }
   function selectControl(key, label, value, options, onChange) {
-    return ui.select({
+    const selected = options.find((option) => option.value === value) ?? options[0];
+    const shown = selected ? selected.label : "";
+    return ui.row({
       key,
+      role: "button",
       label,
-      value,
-      options,
-      onChange: (event) => {
-        if (event && typeof event.value === "string") {
-          onChange(event.value);
+      h: 24,
+      py: 4,
+      pl: 8,
+      pr: 4,
+      gap: 4,
+      radius: 4,
+      align: "center",
+      hover: "surface-hover",
+      press: "surface-press",
+      hoverTransition: "instant",
+      shrink: true,
+      minW: 0,
+      maxW: FIELD_WIDTH,
+      menuTrigger: true,
+      onPress: async () => {
+        const picked = await menu.OpenAsync({
+          anchorKey: key,
+          label,
+          align: "end",
+          minWidth: 160,
+          items: options.map((option) => ({
+            id: option.value,
+            title: option.label,
+            checked: option.value === value
+          }))
+        });
+        if (typeof picked === "string" && picked !== value) {
+          onChange(picked);
         }
       }
-    });
+    }, [
+      ui.text(shown, {
+        size: 13,
+        weight: "medium",
+        lineHeight: 16,
+        color: "text-chrome",
+        truncate: true,
+        shrink: true,
+        minW: 0
+      }),
+      ui.icon("select-chevron", { size: 16, color: "icon-weak" })
+    ]);
   }
   function invalidPaths(issues) {
     const paths = new Set;
@@ -3286,6 +3316,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const Http = ctx.GetService("Http");
   const I18n = ctx.GetService("I18n");
   const Layout = ctx.GetService("Layout");
+  const Menu = ctx.GetService("Menu");
   const Secrets = ctx.GetService("Secrets");
   const Sessions = ctx.GetService("Sessions");
   const Store = ctx.GetService("Store");
@@ -3357,6 +3388,7 @@ module.exports = plugin.defineWindow((ctx) => {
     secretStore,
     changed,
     toast: Toast,
+    menu: Menu,
     onError: logError
   });
   settingsContribution = ctx.AddSettingsPage(settings.spec());

@@ -77,6 +77,7 @@ export function createSettingsPage({
   secretStore,
   changed,
   toast,
+  menu,
   onError = null,
 }) {
   const { configStore, contextStore, audioQualityStore, minDurationStore } = stores;
@@ -461,20 +462,11 @@ export function createSettingsPage({
     secretChains.set(chainKey, next);
   }
 
-  function renderPage(view, props) {
-    return view.Memo(
-      "toas-settings-page",
-      [
-        configStore.Version(),
-        contextStore.Version(),
-        audioQualityStore.Version(),
-        minDurationStore.Version(),
-        changed.Version(),
-        i18n.Locale().id,
-        props?.target ?? "",
-      ].join("|"),
-      () => buildPage()
-    );
+  // The page holds live Editor fields. Whole-page view.Memo reuse prevents
+  // the host from focusing/typing into those fields in the settings surface,
+  // so render fresh nodes on each store/locale/phase change.
+  function renderPage() {
+    return buildPage();
   }
 
   function buildPage() {
@@ -909,17 +901,57 @@ export function createSettingsPage({
   }
 
   function selectControl(key, label, value, options, onChange) {
-    return ui.select({
-      key,
-      label,
-      value,
-      options,
-      onChange: (event) => {
-        if (event && typeof event.value === "string") {
-          onChange(event.value);
-        }
+    const selected = options.find((option) => option.value === value) ?? options[0];
+    const shown = selected ? selected.label : "";
+    return ui.row(
+      {
+        key,
+        role: "button",
+        label,
+        h: 24,
+        py: 4,
+        pl: 8,
+        pr: 4,
+        gap: 4,
+        radius: 4,
+        align: "center",
+        hover: "surface-hover",
+        press: "surface-press",
+        hoverTransition: "instant",
+        shrink: true,
+        minW: 0,
+        maxW: FIELD_WIDTH,
+        menuTrigger: true,
+        onPress: async () => {
+          const picked = await menu.OpenAsync({
+            anchorKey: key,
+            label,
+            align: "end",
+            minWidth: 160,
+            items: options.map((option) => ({
+              id: option.value,
+              title: option.label,
+              checked: option.value === value,
+            })),
+          });
+          if (typeof picked === "string" && picked !== value) {
+            onChange(picked);
+          }
+        },
       },
-    });
+      [
+        ui.text(shown, {
+          size: 13,
+          weight: "medium",
+          lineHeight: 16,
+          color: "text-chrome",
+          truncate: true,
+          shrink: true,
+          minW: 0,
+        }),
+        ui.icon("select-chevron", { size: 16, color: "icon-weak" }),
+      ]
+    );
   }
 
   function invalidPaths(issues) {

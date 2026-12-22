@@ -157,6 +157,14 @@ async function createPage(initialSecrets = { "providers.qwen.key": "stored-key" 
   const secretStore = new SecretStore({ secrets: fakeSecrets, providers });
   const editors = [];
   const ui = createUi();
+  const menu = {
+    calls: [],
+    nextPick: null,
+    async OpenAsync(spec) {
+      this.calls.push(spec);
+      return this.nextPick;
+    },
+  };
   const page = createSettingsPage({
     ui,
     ctx: {
@@ -193,6 +201,7 @@ async function createPage(initialSecrets = { "providers.qwen.key": "stored-key" 
         errors.push({ title, description });
       },
     },
+    menu,
   });
   await flushMicrotasks(12);
   const spec = page.spec();
@@ -211,7 +220,17 @@ async function createPage(initialSecrets = { "providers.qwen.key": "stored-key" 
     fakeSecrets,
     errors,
     ui,
+    menu,
   };
+}
+
+async function pickOption(h, root, rowId, value) {
+  h.menu.nextPick = value;
+  const control = findRow(root, rowId).control;
+  expect(control.props.onPress).toBeTypeOf("function");
+  await control.props.onPress();
+  await flushMicrotasks();
+  h.menu.nextPick = null;
 }
 
 describe("settings page", () => {
@@ -224,12 +243,14 @@ describe("settings page", () => {
     expect(h.spec.entries.length).toBeGreaterThan(8);
 
     const providerRow = findRow(root, "toas-primary-provider");
-    expect(providerRow.control.props.value).toBe("qwen");
-    expect(providerRow.control.props.options.map((o) => o.value)).toEqual([
-      "qwen",
-      "doubao",
-      "mimo",
-    ]);
+    expect(providerRow.control.props.role).toBe("button");
+    expect(collectText(providerRow.control)).toContain("Qwen");
+    await providerRow.control.props.onPress();
+    const providerMenu = h.menu.calls.at(-1);
+    expect(providerMenu.align).toBe("end");
+    expect(providerMenu.anchorKey).toBe("toas-primary-provider-select");
+    expect(providerMenu.items.map((item) => item.id)).toEqual(["qwen", "doubao", "mimo"]);
+    expect(providerMenu.items.find((item) => item.id === "qwen").checked).toBe(true);
 
     const modelRow = findRow(root, "toas-primary-model");
     expect(modelRow.control.props.editor.Text()).toBe("qwen-audio-3.1-asr-flash");
@@ -244,7 +265,9 @@ describe("settings page", () => {
 
     expect(findRow(root, "toas-refine-enabled").control.props.checked).toBe(false);
     expect(findByKey(root, "setting-toas-refine-instructions")).toBeNull();
-    expect(findRow(root, "toas-audio-quality").control.props.value).toBe("standard");
+    expect(collectText(findRow(root, "toas-audio-quality").control)).toContain(
+      "settings.audio.quality.standard"
+    );
     expect(findRow(root, "toas-min-duration").control.props.editor.Text()).toBe("600");
     expect(findRow(root, "toas-min-duration").control.props.mono).toBeUndefined();
     const contextRow = findByKey(root, "setting-toas-context");
@@ -259,7 +282,7 @@ describe("settings page", () => {
     const h = await createPage();
     let root = h.render();
 
-    findRow(root, "toas-primary-provider").control.props.onChange({ value: "mimo" });
+    await pickOption(h, root, "toas-primary-provider", "mimo");
     expect(h.configStore.Get().primary.provider).toBe("mimo");
     root = h.render();
     expect(findRow(root, "toas-primary-model").control.props.editor.Text()).toBe(
@@ -270,7 +293,7 @@ describe("settings page", () => {
       "https://api.xiaomimimo.com/v1"
     );
 
-    findRow(root, "toas-primary-provider").control.props.onChange({ value: "qwen" });
+    await pickOption(h, root, "toas-primary-provider", "qwen");
     root = h.render();
     expect(h.configStore.Get().primary.provider).toBe("qwen");
     expect(findRow(root, "toas-primary-model").control.props.editor.Text()).toBe(
@@ -289,7 +312,7 @@ describe("settings page", () => {
     expect(h.configStore.Get().refine.instructions).toBe("custom instructions");
     instructionsEditor.Blur();
 
-    findRow(root, "toas-refine-on-error").control.props.onChange({ value: "abort" });
+    await pickOption(h, root, "toas-refine-on-error", "abort");
     expect(h.configStore.Get().refine.onError).toBe("abort");
     root = h.render();
     expect(findByKey(root, "toas-refine-callout")).not.toBeNull();
@@ -300,7 +323,7 @@ describe("settings page", () => {
     expect(h.contextStore.Get()).toBe("Glossary");
     contextEditor.Blur();
 
-    findRow(root, "toas-audio-quality").control.props.onChange({ value: "high" });
+    await pickOption(h, root, "toas-audio-quality", "high");
     expect(h.audioQualityStore.Get()).toBe("high");
 
     const minEditor = findRow(root, "toas-min-duration").control.props.editor;
