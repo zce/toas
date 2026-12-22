@@ -49,6 +49,12 @@ const PRESENTATIONS = {
   }
 }
 
+// Stable machine-readable failure category for API clients. UI copy stays in
+// presentFailure below; this name does not depend on the active localization.
+export function failureCode(error, stage = null) {
+  return presentationCategory(error, stage)
+}
+
 // Returns null for cancellations (they are quiet by design) and falls back
 // to a generic presentation for unknown categories.
 export function presentFailure(error, stage = null) {

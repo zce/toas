@@ -205,10 +205,11 @@ export default class ToasExtension extends Extension {
   _externalReadiness() {
     const ready = this._kernelRunner?.primaryReady() ?? false
     if (ready) {
-      return { ok: true, message: '' }
+      return { ok: true, code: '', message: '' }
     }
     return {
       ok: false,
+      code: 'configuration',
       message: 'Toas is not configured yet. Add a provider API key in Toas Preferences.'
     }
   }

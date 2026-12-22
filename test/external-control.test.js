@@ -92,14 +92,19 @@ test('external run is headless and returns text without pasting or notifying', a
   })
   const { control, events } = makeControl(orchestrator)
 
-  expectEqual(control.start(), { ok: true, message: '' })
+  expectEqual(control.start(), { ok: true, code: '', message: '' })
   expectEqual(control.state, 'recording')
   control.stop()
   expectEqual(control.state, 'processing')
-  await waitFor(() => events.length === 1)
+  await waitFor(() => events.some(event => event[0] === 'text'))
   control.cancel()
 
-  expectEqual(events, [['text', 'external words']])
+  expectEqual(events, [
+    ['state', 'recording'],
+    ['state', 'transcribing'],
+    ['state', 'idle'],
+    ['text', 'external words']
+  ])
   expectEqual(control.state, 'idle')
   expectEqual(overlay.states, [])
   expectEqual(overlay.monitors, [])
@@ -124,9 +129,14 @@ test('external run honors private mode and returns text', async () => {
 
   expectEqual(control.start().ok, true)
   control.stop()
-  await waitFor(() => events.length === 1)
+  await waitFor(() => events.some(event => event[0] === 'text'))
 
-  expectEqual(events, [['text', 'private words']])
+  expectEqual(events, [
+    ['state', 'recording'],
+    ['state', 'transcribing'],
+    ['state', 'idle'],
+    ['text', 'private words']
+  ])
   expectEqual(history.appends, [])
   expectEqual(history.discarded, [recording])
   expectEqual(output.writes, [])
@@ -145,14 +155,53 @@ test('external processing failure returns presentation without pasting or notify
 
   expectEqual(control.start().ok, true)
   control.stop()
-  await waitFor(() => events.length === 1)
+  await waitFor(() => events.some(event => event[0] === 'failed'))
 
   expectEqual(events, [
-    ['failed', 'Provider authentication failed', 'Open Settings and update the API key for this provider.']
+    ['state', 'recording'],
+    ['state', 'transcribing'],
+    ['state', 'idle'],
+    [
+      'failed',
+      'authentication',
+      'Provider authentication failed',
+      'Open Settings and update the API key for this provider.'
+    ]
   ])
   expectEqual(overlay.states, [])
   expectEqual(output.writes, [])
   expectEqual(notifier.notifications, [])
+  orchestrator.destroy()
+})
+
+test('external run reports recording, transcribing, refining, and idle state', async () => {
+  const recording = { id: 'rec-refine-state', path: '/tmp/rec-refine-state.wav', durationMs: 3000, mimeType: 'audio/wav' }
+  const states = []
+  let outcome = null
+  const kernel = {
+    async run(_recording, _signal, onStage) {
+      onStage?.('refine')
+      return { text: 'refined words', trace: [], warning: null }
+    }
+  }
+  const { orchestrator, overlay } = makeOrchestrator({
+    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    kernel
+  })
+
+  orchestrator.begin({
+    external: {
+      state: state => states.push(state),
+      done: result => {
+        outcome = result
+      }
+    }
+  })
+  await orchestrator.end()
+
+  expectEqual(states, ['recording', 'transcribing', 'refining', 'idle'])
+  expectEqual(outcome, { status: 'ok', text: 'refined words' })
+  expectEqual(overlay.states, [])
   orchestrator.destroy()
 })
 
@@ -178,17 +227,29 @@ test('control rejects busy and unconfigured starts and emits on cancel', async (
     recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) })
   })
   const unconfigured = makeControl(orchestrator, {
-    canStart: () => ({ ok: false, message: 'Add a provider API key' })
+    canStart: () => ({ ok: false, code: 'configuration', message: 'Add a provider API key' })
   })
-  expectEqual(unconfigured.control.start(), { ok: false, message: 'Add a provider API key' })
+  expectEqual(unconfigured.control.start(), {
+    ok: false,
+    code: 'configuration',
+    message: 'Add a provider API key'
+  })
   expectEqual(orchestrator.state, 'idle')
 
   const { control, events } = makeControl(orchestrator)
   expectEqual(control.start().ok, true)
-  expectEqual(control.start(), { ok: false, message: 'Toas is already busy' })
+  expectEqual(control.start(), {
+    ok: false,
+    code: 'busy',
+    message: 'Toas is already busy'
+  })
   control.cancel()
 
-  expectEqual(events, [['cancelled']])
+  expectEqual(events, [
+    ['state', 'recording'],
+    ['state', 'idle'],
+    ['cancelled']
+  ])
   expectEqual(orchestrator.state, 'idle')
   expectEqual(output.writes, [])
   orchestrator.destroy()

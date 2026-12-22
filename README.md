@@ -443,12 +443,13 @@ external control requests.
 
 | Member | Signature | Purpose |
 | --- | --- | --- |
-| `Start` | `() -> (b started, s message)` | Start one external voice input. Returns `false` with a user-facing reason when `toas` is busy, unconfigured, or unavailable. |
+| `Start` | `() -> (b started, s code, s message)` | Start one external voice input. On success `code` and `message` are empty. On rejection `code` is one of `busy`, `configuration`, `not-ready`, `start-failed`, or `request-failed`, and `message` is a user-facing reason. |
 | `Stop` | `() -> ()` | Stop the caller's active external recording and start processing. |
 | `Cancel` | `() -> ()` | Discard the caller's active external recording or processing without a failure notice. |
-| `Status` | `() -> (s state)` | Report global voice-input state: `idle`, `recording`, or `processing`. |
+| `Status` | `() -> (s state)` | Report coarse global voice-input state: `idle`, `recording`, or `processing`. |
+| `StateChanged` | signal `(s state)` | Active external run stage: `recording`, `transcribing`, `refining`, or `idle`. |
 | `TextReady` | signal `(s text)` | Final text for the external voice input. |
-| `Failed` | signal `(s summary, s guidance)` | User-facing failure summary and next action. |
+| `Failed` | signal `(s code, s summary, s guidance)` | Stable failure category plus user-facing fallback copy and next action. |
 | `Cancelled` | signal `()` | The external voice input ended without a result. |
 
 External voice inputs are headless: they reuse the same recording, History, and
@@ -457,22 +458,26 @@ play recording cues. They return their result through the signals above instead 
 inserting it into the focused window and still follow the current Private mode and
 retention settings. `toas` emits the terminal signal only after returning to
 `idle`, does not send a desktop notification for an external failure, and sends
-terminal signals only to the bus connection that called `Start`.
+state and terminal signals only to the bus connection that called `Start`.
 
 Subscribe to the signals before calling `Start` and use the same bus connection for
 the whole voice input. Keep it open: disconnecting cancels the active external
-run. `Start` returning `true` means the request was accepted; initialization can
-still fail with `Failed`. `Cancelled` can arrive before the `Cancel` reply. Only
-that client may `Stop` or `Cancel` its run, and calls from other connections have
-no effect; `Status` reflects global voice-input state, including local and retry
-work, and does not indicate ownership. Local
-shortcut and top-bar recordings are unaffected by external `Stop` or `Cancel`, and
-`Start` rejects while any voice input is active.
+run. `StateChanged(recording)` can arrive before the `Start` reply. `Start`
+returning `true` means the request was accepted; initialization can still fail
+with `Failed`. `StateChanged(idle)` precedes the terminal signal, and `Cancelled`
+can arrive before the `Cancel` reply. Only that client may `Stop` or `Cancel` its
+run, and calls from other connections have no effect; `Status` reflects global
+voice-input state, including local and retry work, and does not indicate
+ownership. Local shortcut and top-bar recordings are unaffected by external
+`Stop` or `Cancel`, and `Start` rejects while any voice input is active.
 
-The `Failed` summary and guidance are user-facing copy, not stable machine-readable
-error codes. External processing is non-streaming: partial text is not emitted.
-Any session-bus client that can reach `me.zce.Toas` can start an external voice input
-with the configured provider, so enable `toas` only in a trusted desktop session.
+`Failed` carries a stable machine-readable `code` (`no-text`, `configuration`,
+`authentication`, `not-found`, `network`, `timeout`, `rate-limited`, `quota`,
+`service`, `invalid-response`, `recording`, or `unknown`); `summary` and `guidance`
+are user-facing fallback copy. External processing is non-streaming: partial text
+is not emitted. Any session-bus client that can reach `me.zce.Toas` can start an
+external voice input with the configured provider, so enable `toas` only in a
+trusted desktop session.
 
 </details>
 

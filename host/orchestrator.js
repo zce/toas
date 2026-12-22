@@ -7,7 +7,7 @@ import {
   resolveMinimumRecordingDuration,
   resolveSampleRate
 } from './audio.js'
-import { presentFailure } from './feedback.js'
+import { failureCode, presentFailure } from './feedback.js'
 import { AttemptSignal } from './transport.js'
 
 // Drives one voice input through record -> process -> deliver. Each run owns
@@ -111,7 +111,7 @@ export class ToasOrchestrator {
     if (!run.external) {
       this._overlay.resetLevels()
     }
-    this._transition('recording', '', Boolean(run.external))
+    this._transition('recording', '', run.external)
 
     // Start cue and visual entry share the same turn. Discard microphone PCM
     // until the cue and hardware buffer allowance have elapsed.
@@ -156,7 +156,7 @@ export class ToasOrchestrator {
     // already captured PCM, so do not play the end cue until it has
     // completely stopped; otherwise the cue can enter the tail of the WAV.
     if (run.captureEnabled) {
-      this._transition('transcribing', '', Boolean(run.external))
+      this._transition('transcribing', '', run.external)
     }
 
     let outcome
@@ -173,7 +173,7 @@ export class ToasOrchestrator {
     if (outcome.kind === RecorderOutcomeKind.SHORT_TAP || outcome.kind === RecorderOutcomeKind.CANCELLED) {
       const status = outcome.kind === RecorderOutcomeKind.SHORT_TAP ? 'empty' : 'cancelled'
       this._finishRun(run)
-      this._transition('idle', '', Boolean(run.external))
+      this._transition('idle', '', run.external)
       this._finishExternal(run, { status })
       return
     }
@@ -187,7 +187,7 @@ export class ToasOrchestrator {
     run.ownsRecording = true
 
     if (!run.captureEnabled) {
-      this._transition('transcribing', '', Boolean(run.external))
+      this._transition('transcribing', '', run.external)
     }
 
     // Only a valid completed capture earns the stop cue. Short taps,
@@ -227,7 +227,7 @@ export class ToasOrchestrator {
 
     if (run.external) {
       this._finishRun(run)
-      this._transition('idle', '', true)
+      this._transition('idle', '', run.external)
       this._finishExternal(run, { status: 'ok', text: result.text })
       return
     }
@@ -324,7 +324,7 @@ export class ToasOrchestrator {
         if (stage !== 'refine' || signal.aborted || this._run !== run) {
           return
         }
-        this._transition('refining', '', Boolean(run.external))
+        this._transition('refining', '', run.external)
       })
     } finally {
       if (this._abortSignal === signal) {
@@ -346,7 +346,7 @@ export class ToasOrchestrator {
     this._output.cancel()
     run?.recorder?.cancel()
     this._finishRun(run)
-    this._transition('idle', '', Boolean(run?.external))
+    this._transition('idle', '', run?.external)
     this._finishExternal(run, { status: 'cancelled' })
   }
 
@@ -372,12 +372,12 @@ export class ToasOrchestrator {
     const presentation = presentFailure(failure, stage)
     if (!presentation) {
       this._finishRun(run)
-      this._transition('idle', '', Boolean(run.external))
+      this._transition('idle', '', run.external)
       this._finishExternal(run, { status: 'cancelled' })
       return
     }
 
-    const external = Boolean(run.external)
+    const external = run.external
     console.error(`[toas] ${error?.stack ?? error}`)
     if (run.recording) {
       this._persistLive(run, 'error', failure)
@@ -387,6 +387,7 @@ export class ToasOrchestrator {
     this._presentError(presentation, external)
     this._finishExternal(run, {
       status: 'error',
+      code: failureCode(failure, stage),
       summary: presentation.summary,
       guidance: presentation.guidance
     })
@@ -512,18 +513,31 @@ export class ToasOrchestrator {
     }
   }
 
-  _presentError(presentation, headless = false) {
+  _notifyExternalState(external, state) {
+    if (!external || typeof external.state !== 'function') {
+      return
+    }
+    try {
+      external.state(state)
+    } catch (error) {
+      console.error(`[toas] External state delivery failed: ${error?.message ?? error}`)
+    }
+  }
+
+  _presentError(presentation, external = null) {
     this._state = 'idle'
-    if (headless) {
+    if (external) {
+      this._notifyExternalState(external, 'idle')
       return
     }
     this._overlay.render('error', presentation.summary)
     this._onStateChanged?.('error', presentation.summary)
   }
 
-  _transition(state, message = '', headless = false) {
+  _transition(state, message = '', external = null) {
     this._state = state
-    if (headless) {
+    if (external) {
+      this._notifyExternalState(external, state)
       return
     }
     this._overlay.render(state, message)
@@ -577,6 +591,7 @@ export class ToasOrchestrator {
     this._settings = null
     this._abortSignal = null
     this._state = 'idle'
+    this._notifyExternalState(run?.external, 'idle')
     this._finishExternal(run, { status: 'cancelled' })
   }
 }

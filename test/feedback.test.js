@@ -1,7 +1,7 @@
 // Failure presentation mapping: stable summaries and next actions,
 // never raw provider detail.
 
-import { presentFailure } from '../host/feedback.js'
+import { failureCode, presentFailure } from '../host/feedback.js'
 import { expectEqual, run, test } from './harness.js'
 
 function error(category, message = 'technical provider detail') {
@@ -70,6 +70,13 @@ test('legacy no-text history still uses the current recording guidance', () => {
     summary: 'No speech detected',
     guidance: 'Record again and make sure your voice is audible.'
   })
+})
+
+test('failure codes are stable machine-readable categories', () => {
+  expectEqual(failureCode(error('authentication')), 'authentication')
+  expectEqual(failureCode({ stage: 'recording' }), 'recording')
+  expectEqual(failureCode({ message: 'No speech was recognized' }), 'no-text')
+  expectEqual(failureCode({ message: 'unexpected' }), 'unknown')
 })
 
 test('cancellation has no failure presentation', () => {
