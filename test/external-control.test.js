@@ -176,6 +176,22 @@ test('control rejects busy and unconfigured starts and emits on cancel', async (
   orchestrator.destroy()
 })
 
+test('stale push-to-talk release does not end a later run', async () => {
+  const { orchestrator } = makeOrchestrator()
+  const first = orchestrator.begin()
+  expectTruthy(first)
+  orchestrator.cancel()
+  const second = orchestrator.begin()
+  expectTruthy(second)
+  expectTruthy(second !== first)
+
+  await orchestrator.end(first)
+
+  expectEqual(orchestrator.state, 'recording')
+  orchestrator.cancel()
+  orchestrator.destroy()
+})
+
 test('control does not stop or cancel a local shortcut recording', async () => {
   const { orchestrator, recorder } = makeOrchestrator()
   const { control, events } = makeControl(orchestrator)

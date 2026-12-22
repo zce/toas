@@ -53,7 +53,11 @@ export class PushToTalkBinding {
       return
     }
 
-    this._onBegin?.()
+    // Only a press that actually started a run owns the release.
+    const runId = this._onBegin?.()
+    if (!runId) {
+      return
+    }
 
     this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_INTERVAL_MS, () => {
       const modifiers = global.get_pointer()[2]
@@ -63,7 +67,7 @@ export class PushToTalkBinding {
       }
 
       this._pollId = 0
-      this._onEnd?.()
+      this._onEnd?.(runId)
       return GLib.SOURCE_REMOVE
     })
   }

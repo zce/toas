@@ -120,8 +120,8 @@ export default class ToasExtension extends Extension {
         settings: this._settings,
         canStart: () => this._guardReadyToRecord(),
         onToggle: () => this._orchestrator?.toggle(),
-        onBegin: () => this._orchestrator?.begin(),
-        onEnd: () => this._orchestrator?.end()
+        onBegin: () => this._orchestrator?.begin() ?? null,
+        onEnd: runId => this._orchestrator?.end(runId)
       })
       this._inputBinding.enable()
     } catch (error) {

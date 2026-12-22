@@ -7,10 +7,6 @@ export const TOAS_BUS_NAME = 'me.zce.Toas'
 export const TOAS_OBJECT_PATH = '/me/zce/Toas'
 export const TOAS_INTERFACE = 'me.zce.Toas'
 
-const DBUS_NAME = 'org.freedesktop.DBus'
-const DBUS_PATH = '/org/freedesktop/DBus'
-const DBUS_INTERFACE = 'org.freedesktop.DBus'
-
 const INTERFACE_XML = `<node>
   <interface name="${TOAS_INTERFACE}">
     <method name="Start">
@@ -158,7 +154,7 @@ export class ToasDbusService {
     }
 
     const node = Gio.DBusNodeInfo.new_for_xml(INTERFACE_XML)
-    this._registration = Gio.DBus.session.register_object(
+    this._registration = Gio.DBus.session.register_object_with_closures2(
       TOAS_OBJECT_PATH,
       node.interfaces[0],
       (_connection, sender, _path, _interface, method, _params, invocation) =>
@@ -202,12 +198,16 @@ export class ToasDbusService {
         return
       }
       if (method === 'Stop') {
-        this._control.stop()
+        if (this._owner === sender) {
+          this._control.stop()
+        }
         invocation.return_value(null)
         return
       }
       if (method === 'Cancel') {
-        this._control.cancel()
+        if (this._owner === sender) {
+          this._control.cancel()
+        }
         invocation.return_value(null)
         return
       }
@@ -231,42 +231,40 @@ export class ToasDbusService {
   _watchOwner(owner) {
     this._unwatchOwner()
     this._owner = owner
-    this._ownerWatch = Gio.DBus.session.signal_subscribe(
-      DBUS_NAME,
-      DBUS_INTERFACE,
-      'NameOwnerChanged',
-      DBUS_PATH,
+    this._ownerWatch = Gio.bus_watch_name_on_connection(
+      Gio.DBus.session,
       owner,
-      Gio.DBusSignalFlags.NONE,
-      (_connection, _sender, _path, _interface, _signal, params) => this._ownerChanged(params)
+      Gio.BusNameWatcherFlags.NONE,
+      null,
+      () => this._ownerVanished(owner)
     )
   }
 
-  _unwatchOwner() {
-    if (this._ownerWatch) {
-      Gio.DBus.session.signal_unsubscribe(this._ownerWatch)
-      this._ownerWatch = 0
-    }
-    this._owner = null
-  }
-
-  _ownerChanged(params) {
-    const [name, , newOwner] = params.deepUnpack()
-    if (!this._owner || name !== this._owner || newOwner) {
+  _ownerVanished(owner) {
+    if (this._owner !== owner) {
       return
     }
     this._unwatchOwner()
     this._control.cancel()
   }
 
+  _unwatchOwner() {
+    if (this._ownerWatch) {
+      Gio.bus_unwatch_name(this._ownerWatch)
+      this._ownerWatch = 0
+    }
+    this._owner = null
+  }
+
   _emit(kind, args) {
-    if (!this._registration) {
+    const owner = this._owner
+    this._unwatchOwner()
+    if (!this._registration || !owner) {
       return
     }
-    this._unwatchOwner()
     if (kind === 'text') {
       Gio.DBus.session.emit_signal(
-        null,
+        owner,
         TOAS_OBJECT_PATH,
         TOAS_INTERFACE,
         'TextReady',
@@ -274,7 +272,7 @@ export class ToasDbusService {
       )
     } else if (kind === 'failed') {
       Gio.DBus.session.emit_signal(
-        null,
+        owner,
         TOAS_OBJECT_PATH,
         TOAS_INTERFACE,
         'Failed',
@@ -282,7 +280,7 @@ export class ToasDbusService {
       )
     } else if (kind === 'cancelled') {
       Gio.DBus.session.emit_signal(
-        null,
+        owner,
         TOAS_OBJECT_PATH,
         TOAS_INTERFACE,
         'Cancelled',

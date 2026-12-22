@@ -444,9 +444,9 @@ external control requests.
 | Member | Signature | Purpose |
 | --- | --- | --- |
 | `Start` | `() -> (b started, s message)` | Start one external voice input. Returns `false` with a user-facing reason when `toas` is busy, unconfigured, or unavailable. |
-| `Stop` | `() -> ()` | Stop the active external recording and start processing. |
-| `Cancel` | `() -> ()` | Discard the active external recording or processing without a failure notice. |
-| `Status` | `() -> (s state)` | Report `idle`, `recording`, or `processing`. |
+| `Stop` | `() -> ()` | Stop the caller's active external recording and start processing. |
+| `Cancel` | `() -> ()` | Discard the caller's active external recording or processing without a failure notice. |
+| `Status` | `() -> (s state)` | Report global voice-input state: `idle`, `recording`, or `processing`. |
 | `TextReady` | signal `(s text)` | Final text for the external voice input. |
 | `Failed` | signal `(s summary, s guidance)` | User-facing failure summary and next action. |
 | `Cancelled` | signal `()` | The external voice input ended without a result. |
@@ -455,14 +455,24 @@ External voice inputs use the same recording, History, Private mode, sound cues,
 and overlay pipeline as shortcut or top-bar voice inputs, but return their result
 through the signals above instead of inserting it into the focused window. They
 still follow the current Private mode and retention settings. `toas` emits the
-terminal signal only after returning to `idle` and does not send a desktop
-notification for an external failure.
+terminal signal only after returning to `idle`, does not send a desktop
+notification for an external failure, and sends terminal signals only to the bus
+connection that called `Start`.
 
-Keep the calling bus connection open for the duration of the voice input; if it
-disconnects while its run is active, `toas` cancels it. External `Stop` and `Cancel`
-only affect an active external run; local shortcut and top-bar recordings are
-unaffected, and `Start` rejects while any voice input is active. External
-processing is non-streaming: partial text is not emitted.
+Subscribe to the signals before calling `Start` and use the same bus connection for
+the whole voice input. Keep it open: disconnecting cancels the active external
+run. `Start` returning `true` means the request was accepted; initialization can
+still fail with `Failed`. `Cancelled` can arrive before the `Cancel` reply. Only
+that client may `Stop` or `Cancel` its run, and calls from other connections have
+no effect; `Status` reflects global voice-input state, including local and retry
+work, and does not indicate ownership. Local
+shortcut and top-bar recordings are unaffected by external `Stop` or `Cancel`, and
+`Start` rejects while any voice input is active.
+
+The `Failed` summary and guidance are user-facing copy, not stable machine-readable
+error codes. External processing is non-streaming: partial text is not emitted.
+Any session-bus client that can reach `me.zce.Toas` can start an external voice input
+with the configured provider, so enable `toas` only in a trusted desktop session.
 
 </details>
 

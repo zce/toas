@@ -51,6 +51,7 @@ export class ToasOrchestrator {
     this._recorderFactory = recorderFactory ?? (options => new AudioRecorder(options))
     this._state = 'idle'
     this._run = null
+    this._nextRunId = 0
     this._abortSignal = null
   }
 
@@ -68,12 +69,13 @@ export class ToasOrchestrator {
 
   begin(options = {}) {
     if (this._state !== 'idle') {
-      return
+      return null
     }
 
     // Private mode is snapshotted at begin; flipping the switch mid-run
     // cannot change what this run retains.
     const run = {
+      id: ++this._nextRunId,
       time: new Date().toISOString(),
       private: Boolean(this._settings?.get_boolean?.('private-mode')),
       external: options.external ?? null,
@@ -128,14 +130,18 @@ export class ToasOrchestrator {
     } else {
       run.captureEnabled = true
     }
+    return run.id
   }
 
-  async end() {
+  async end(runId = null) {
     if (this._state !== 'recording') {
       return
     }
 
     const run = this._run
+    if (runId != null && run?.id !== runId) {
+      return
+    }
     this._state = 'transcribing'
     this._clearCaptureGate(run)
     if (!run.captureEnabled) {
