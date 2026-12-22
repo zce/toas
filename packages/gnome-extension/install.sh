@@ -52,7 +52,8 @@ cp "$SOURCE_DIR"/metadata.json "$STAGING_DIR/"
 cp "$SOURCE_DIR"/prefs.css "$STAGING_DIR/"
 cp "$SOURCE_DIR"/stylesheet.css "$STAGING_DIR/"
 cp -R "$SOURCE_DIR"/host "$STAGING_DIR/"
-cp -R "$SOURCE_DIR"/kernel "$STAGING_DIR/"
+cp -RL "$SOURCE_DIR"/kernel "$STAGING_DIR/"
+rm -f "$STAGING_DIR"/kernel/README.md
 cp -R "$SOURCE_DIR"/ui "$STAGING_DIR/"
 cp -R "$SOURCE_DIR"/schemas "$STAGING_DIR/"
 

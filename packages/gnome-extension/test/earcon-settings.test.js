@@ -55,7 +55,7 @@ test('cue cache has a stable unversioned path and refreshes generated audio', ()
     const child = launcher.spawnv(['gjs', '-m', 'test/fixtures/earcon-cache.js', root.get_path()])
     child.wait_check(null)
     expectTruthy(read('install.sh').includes('for previous in "$CACHE_DIR"/earcons-v[0-9]*'))
-    expectTruthy(read('docs/uninstall.sh').includes('rm -rf -- "${XDG_CACHE_HOME:-$HOME/.cache}/toas"'))
+    expectTruthy(read('../../docs/uninstall.sh').includes('rm -rf -- "${XDG_CACHE_HOME:-$HOME/.cache}/toas"'))
   } finally {
     launcher.close()
     for (const style of CUE_STYLES) {

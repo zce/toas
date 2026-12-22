@@ -27,9 +27,9 @@ curl --fail --silent --show-error --location \
 
 tar --extract --gzip --file "$ARCHIVE_PATH" --directory "$TEMP_DIR"
 
-if [[ ! -x "$SOURCE_DIR/install.sh" ]]; then
-  echo "The downloaded toas archive is missing install.sh" >&2
+if [[ ! -x "$SOURCE_DIR/packages/gnome-extension/install.sh" ]]; then
+  echo "The downloaded toas archive is missing packages/gnome-extension/install.sh" >&2
   exit 1
 fi
 
-"$SOURCE_DIR/install.sh"
+"$SOURCE_DIR/packages/gnome-extension/install.sh"
