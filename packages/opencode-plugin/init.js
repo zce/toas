@@ -3156,12 +3156,14 @@ function transportError(category, message) {
 }
 function createPluginTransport({
   http,
-  setTimeoutFn = (callback, delay) => globalThis.setTimeout(callback, delay),
-  clearTimeoutFn = (handle) => globalThis.clearTimeout(handle)
+  setTimeoutFn,
+  clearTimeoutFn
 } = {}) {
   if (!http || typeof http.FetchAsync !== "function") {
     throw new Error("Http service is missing");
   }
+  const schedule = typeof setTimeoutFn === "function" ? setTimeoutFn : (callback, delay) => setTimeout(callback, delay);
+  const cancel = typeof clearTimeoutFn === "function" ? clearTimeoutFn : (handle) => clearTimeout(handle);
   return {
     async send(request, signal, timeoutMs = DEFAULT_TIMEOUT_MS) {
       if (signal?.aborted) {
@@ -3179,7 +3181,7 @@ function createPluginTransport({
       }));
       let result;
       try {
-        result = await raceWithCancellation(fetchPromise, signal, waitMs, setTimeoutFn, clearTimeoutFn);
+        result = await raceWithCancellation(fetchPromise, signal, waitMs, schedule, cancel);
       } catch (error) {
         if (signal?.aborted) {
           throw transportError("cancelled", "Request was cancelled");
