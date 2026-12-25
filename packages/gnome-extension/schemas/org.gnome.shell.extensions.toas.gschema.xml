@@ -8,10 +8,33 @@
     <value nick='maximum' value='4'/>
   </enum>
 
+  <enum id='org.gnome.shell.extensions.toas.PanelPosition'>
+    <value nick='left' value='0'/>
+    <value nick='center' value='1'/>
+    <value nick='right' value='2'/>
+  </enum>
+
+  <enum id='org.gnome.shell.extensions.toas.ClockSide'>
+    <value nick='left' value='0'/>
+    <value nick='right' value='1'/>
+  </enum>
+
   <schema id="org.gnome.shell.extensions.toas" path="/org/gnome/shell/extensions/toas/">
     <key name="push-to-talk" type="as">
       <default>['&lt;Ctrl&gt;&lt;Shift&gt;space']</default>
       <summary>Push-to-talk shortcut</summary>
+    </key>
+
+    <key name="panel-position" enum="org.gnome.shell.extensions.toas.PanelPosition">
+      <default>'right'</default>
+      <summary>Top bar indicator position</summary>
+      <description>Place the microphone indicator in the left panel, beside the clock, or in the right status area</description>
+    </key>
+
+    <key name="clock-side" enum="org.gnome.shell.extensions.toas.ClockSide">
+      <default>'right'</default>
+      <summary>Clock side for the centered indicator</summary>
+      <description>Place the microphone indicator to the left or right of the clock when the center position is selected</description>
     </key>
 
     <key name="private-mode" type="b">

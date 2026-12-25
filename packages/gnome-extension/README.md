@@ -241,6 +241,10 @@ expose a matching shortcut-release callback.
 To change the shortcut, click the shortcut button in Preferences. Escape cancels and
 Backspace disables it.
 
+Preferences also controls where the microphone indicator lives in the top bar:
+**Left**, **Center** (to the left or right of the clock while keeping the clock centered),
+or **Right** (the default status area).
+
 ## Failure Handling
 
 Recording, processing, and insertion failures show the error in the overlay and send a

@@ -15,6 +15,10 @@ import {
   writeProcessingConfig
 } from './host/config.js'
 import { CUE_STYLES, DEFAULT_START_CUE, DEFAULT_END_CUE } from './host/earcon-synthesis.js'
+import {
+  CLOCK_SIDE_VALUES,
+  PANEL_POSITION_VALUES
+} from './ui/panel-placement.js'
 import { inspectSelection, secretKey } from './core/process.js'
 import { providers as providerRegistry } from './core/providers/registry.js'
 
@@ -198,7 +202,34 @@ function buildInputGroup(settings) {
     return row
   }
 
+  const positionRow = new Adw.ComboRow({
+    title: 'Top bar position',
+    subtitle: 'Place the microphone on the left, beside the clock, or on the right.',
+    model: Gtk.StringList.new(['Left', 'Center', 'Right']),
+    selected: Math.max(0, PANEL_POSITION_VALUES.indexOf(settings.get_string('panel-position')))
+  })
+
+  const clockSideRow = new Adw.ComboRow({
+    title: 'Clock side',
+    subtitle: 'Place the centered microphone to the left or right of the clock.',
+    model: Gtk.StringList.new(['Left of clock', 'Right of clock']),
+    selected: Math.max(0, CLOCK_SIDE_VALUES.indexOf(settings.get_string('clock-side')))
+  })
+  const syncClockSideVisibility = () => {
+    clockSideRow.visible = PANEL_POSITION_VALUES[positionRow.selected] === 'center'
+  }
+  positionRow.connect('notify::selected', () => {
+    settings.set_string('panel-position', PANEL_POSITION_VALUES[positionRow.selected] ?? 'right')
+    syncClockSideVisibility()
+  })
+  clockSideRow.connect('notify::selected', () => {
+    settings.set_string('clock-side', CLOCK_SIDE_VALUES[clockSideRow.selected] ?? 'right')
+  })
+  syncClockSideVisibility()
+
   group.add(shortcutRow)
+  group.add(positionRow)
+  group.add(clockSideRow)
   group.add(autoInsert)
   group.add(restoreClipboard)
   group.add(soundRow('start', 'Start sound', 'Play a cue when recording starts; None skips it.'))

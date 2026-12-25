@@ -108,7 +108,9 @@ export default class ToasExtension extends Extension {
         this._confirmDialog = null
       }
 
-      this._indicator.addToPanel(this.uuid)
+      this._indicator.addToPanel(this.uuid, this._indicatorPlacement())
+      this._panelPositionChangedId = this._settings.connect('changed::panel-position', () => this._syncIndicatorPlacement())
+      this._clockSideChangedId = this._settings.connect('changed::clock-side', () => this._syncIndicatorPlacement())
 
       this._inputBinding = new PushToTalkBinding({
         settings: this._settings,
@@ -142,6 +144,14 @@ export default class ToasExtension extends Extension {
       this._settings.disconnect(this._hudChangedId)
     }
     this._hudChangedId = 0
+    if (this._panelPositionChangedId && this._settings) {
+      this._settings.disconnect(this._panelPositionChangedId)
+    }
+    this._panelPositionChangedId = 0
+    if (this._clockSideChangedId && this._settings) {
+      this._settings.disconnect(this._clockSideChangedId)
+    }
+    this._clockSideChangedId = 0
 
     this._orchestrator?.destroy()
     this._orchestrator = null
@@ -170,6 +180,17 @@ export default class ToasExtension extends Extension {
     this._history = null
     this._settings = null
     this._voiceState = null
+  }
+
+  _indicatorPlacement() {
+    return {
+      position: this._settings.get_string('panel-position'),
+      clockSide: this._settings.get_string('clock-side')
+    }
+  }
+
+  _syncIndicatorPlacement() {
+    this._indicator?.setPanelPlacement(this._indicatorPlacement())
   }
 
   _syncOverlayView() {

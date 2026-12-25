@@ -7,6 +7,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js'
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 
 import { formatDuration, formatRelativeTime, previewText } from '../host/history.js'
+import { resolvePanelPlacement } from './panel-placement.js'
 
 // Top-bar indicator: microphone button plus the history menu. Primary click
 // toggles recording, secondary click opens the menu.
@@ -29,6 +30,8 @@ export class ToasIndicator extends PanelMenu.Button {
     this._onRetrySession = onRetrySession
     this._onCanRetrySession = onCanRetrySession
     this._onPrivateModeChanged = onPrivateModeChanged
+    this._balanceSpacer = null
+    this._rightPanelIndex = null
 
     // PanelMenu's built-in gesture opens the menu for every click. Route
     // mouse buttons explicitly so the primary action stays one click away.
@@ -101,8 +104,100 @@ export class ToasIndicator extends PanelMenu.Button {
     this.render('idle')
   }
 
-  addToPanel(uuid) {
-    Main.panel.addToStatusArea(uuid, this)
+  addToPanel(uuid, placement = {}) {
+    const resolved = resolvePanelPlacement(placement.position, placement.clockSide)
+    const initialPosition = resolved.box === 'left' ? -1 : 0
+    Main.panel.addToStatusArea(uuid, this, initialPosition, resolved.box)
+    this._applyPanelPlacement(resolved)
+  }
+
+  setPanelPlacement(placement = {}) {
+    this._applyPanelPlacement(resolvePanelPlacement(placement.position, placement.clockSide))
+  }
+
+  _applyPanelPlacement({ box, clockSide }) {
+    if (!this.container) {
+      return
+    }
+
+    this._clearCenterSpacer()
+
+    const container = this.container
+    const parent = container.get_parent()
+    const boxes = {
+      left: Main.panel._leftBox,
+      center: Main.panel._centerBox,
+      right: Main.panel._rightBox
+    }
+
+    // Remember the slot in the right status area so moving away and back
+    // keeps the extension's existing order alongside other indicators.
+    if (parent && parent === boxes.right) {
+      const index = parent.get_children().indexOf(container)
+      if (index >= 0) {
+        this._rightPanelIndex = index
+      }
+    }
+    if (parent) {
+      parent.remove_child(container)
+    }
+
+    const target = boxes[box] ?? boxes.right
+    if (!target) {
+      return
+    }
+
+    if (box === 'left') {
+      target.add_child(container)
+      return
+    }
+
+    if (box === 'right') {
+      target.insert_child_at_index(container, this._rightPanelIndex ?? 0)
+      return
+    }
+
+    this._placeBesideClock(target, container, clockSide)
+  }
+
+  // Keep the clock itself centered by mirroring the indicator width on its
+  // opposite side. Only the indicator is interactive; the spacer is invisible.
+  _placeBesideClock(centerBox, container, clockSide) {
+    const clock = Main.panel.statusArea.dateMenu?.container
+    if (!clock || clock.get_parent() !== centerBox) {
+      centerBox.add_child(container)
+      return
+    }
+
+    const spacer = new St.Widget({
+      name: 'toas-center-balance',
+      reactive: false,
+      can_focus: false
+    })
+    spacer.add_constraint(new Clutter.BindConstraint({
+      source: container,
+      coordinate: Clutter.BindCoordinate.WIDTH
+    }))
+    this._balanceSpacer = spacer
+
+    if (clockSide === 'left') {
+      centerBox.insert_child_below(container, clock)
+      centerBox.insert_child_above(spacer, clock)
+    } else {
+      centerBox.insert_child_below(spacer, clock)
+      centerBox.insert_child_above(container, clock)
+    }
+  }
+
+  _clearCenterSpacer() {
+    if (this._balanceSpacer) {
+      const parent = this._balanceSpacer.get_parent()
+      if (parent) {
+        parent.remove_child(this._balanceSpacer)
+      }
+      this._balanceSpacer.destroy()
+      this._balanceSpacer = null
+    }
   }
 
   _onButtonPress(event) {
@@ -223,6 +318,7 @@ export class ToasIndicator extends PanelMenu.Button {
   }
 
   destroy() {
+    this._clearCenterSpacer()
     this._onToggle = null
     this._onClearHistory = null
     this._onOpenPreferences = null
