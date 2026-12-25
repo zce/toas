@@ -9,11 +9,6 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import { formatDuration, formatRelativeTime, previewText } from '../host/history.js'
 import { resolvePanelPlacement } from './panel-placement.js'
 
-// When the indicator is placed immediately beside the clock, pull the capsule
-// through the clock button's 12px outer padding so the two capsules sit flush.
-// Placement order itself comes only from the configured panel index.
-const ADJACENT_CLOCK_OFFSET = 12
-
 // Top-bar indicator: microphone button plus the history menu. Primary click
 // toggles recording, secondary click opens the menu.
 export class ToasIndicator extends PanelMenu.Button {
@@ -35,9 +30,6 @@ export class ToasIndicator extends PanelMenu.Button {
     this._onRetrySession = onRetrySession
     this._onCanRetrySession = onCanRetrySession
     this._onPrivateModeChanged = onPrivateModeChanged
-    this._panelBox = null
-    this._panelBoxAddedId = 0
-    this._panelBoxRemovedId = 0
 
     // PanelMenu's built-in gesture opens the menu for every click. Route
     // mouse buttons explicitly so the primary action stays one click away.
@@ -142,51 +134,6 @@ export class ToasIndicator extends PanelMenu.Button {
     }
 
     target.insert_child_at_index(container, index)
-    this._watchPanelBox(target)
-    this._syncClockOffset()
-  }
-
-  _watchPanelBox(boxActor) {
-    if (this._panelBox === boxActor) {
-      return
-    }
-    this._disconnectPanelBox()
-    this._panelBox = boxActor
-    this._panelBoxAddedId = boxActor.connect('child-added', () => this._syncClockOffset())
-    this._panelBoxRemovedId = boxActor.connect('child-removed', () => this._syncClockOffset())
-  }
-
-  _disconnectPanelBox() {
-    if (this._panelBox) {
-      if (this._panelBoxAddedId) {
-        this._panelBox.disconnect(this._panelBoxAddedId)
-      }
-      if (this._panelBoxRemovedId) {
-        this._panelBox.disconnect(this._panelBoxRemovedId)
-      }
-    }
-    this._panelBox = null
-    this._panelBoxAddedId = 0
-    this._panelBoxRemovedId = 0
-  }
-
-  _syncClockOffset() {
-    const container = this.container
-    if (!container) {
-      return
-    }
-
-    container.translation_x = 0
-    const clock = Main.panel.statusArea.dateMenu?.container
-    if (!clock || clock.get_parent() !== container.get_parent()) {
-      return
-    }
-
-    if (container.get_next_sibling() === clock) {
-      container.translation_x = ADJACENT_CLOCK_OFFSET
-    } else if (container.get_previous_sibling() === clock) {
-      container.translation_x = -ADJACENT_CLOCK_OFFSET
-    }
   }
 
   _onButtonPress(event) {
@@ -307,7 +254,6 @@ export class ToasIndicator extends PanelMenu.Button {
   }
 
   destroy() {
-    this._disconnectPanelBox()
     this._onToggle = null
     this._onClearHistory = null
     this._onOpenPreferences = null
