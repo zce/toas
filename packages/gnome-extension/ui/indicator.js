@@ -9,10 +9,10 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import { formatDuration, formatRelativeTime, previewText } from '../host/history.js'
 import { resolvePanelPlacement } from './panel-placement.js'
 
-// Pull the capsule into the clock button's outer padding so the visible gap
-// matches compact panel spacing. The clock stays centered because the balance
-// spacer mirrors the indicator's full layout width.
-const CENTER_CLOCK_OFFSET = 8
+// Pull the capsule through the clock button's 12px outer padding so the two
+// capsules sit flush. The clock stays centered because the balance spacer
+// mirrors the indicator's full layout width.
+const CENTER_CLOCK_OFFSET = 12
 
 // Top-bar indicator: microphone button plus the history menu. Primary click
 // toggles recording, secondary click opens the menu.
