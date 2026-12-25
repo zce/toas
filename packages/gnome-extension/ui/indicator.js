@@ -9,6 +9,11 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import { formatDuration, formatRelativeTime, previewText } from '../host/history.js'
 import { resolvePanelPlacement } from './panel-placement.js'
 
+// Pull the capsule into the clock button's outer padding so the visible gap
+// matches compact panel spacing. The clock stays centered because the balance
+// spacer mirrors the indicator's full layout width.
+const CENTER_CLOCK_OFFSET = 8
+
 // Top-bar indicator: microphone button plus the history menu. Primary click
 // toggles recording, secondary click opens the menu.
 export class ToasIndicator extends PanelMenu.Button {
@@ -121,9 +126,9 @@ export class ToasIndicator extends PanelMenu.Button {
     }
 
     this._clearCenterSpacer()
-    this.remove_style_class_name('toas-panel-center')
 
     const container = this.container
+    container.translation_x = 0
     const parent = container.get_parent()
     const boxes = {
       left: Main.panel._leftBox,
@@ -158,7 +163,6 @@ export class ToasIndicator extends PanelMenu.Button {
       return
     }
 
-    this.add_style_class_name('toas-panel-center')
     this._placeBesideClock(target, container, clockSide)
   }
 
@@ -189,6 +193,8 @@ export class ToasIndicator extends PanelMenu.Button {
       centerBox.insert_child_below(spacer, clock)
       centerBox.insert_child_above(container, clock)
     }
+
+    container.translation_x = clockSide === 'left' ? CENTER_CLOCK_OFFSET : -CENTER_CLOCK_OFFSET
   }
 
   _clearCenterSpacer() {
