@@ -102,6 +102,22 @@
 }
 
 /*
+ * PanelMenu.Button inherits the Shell theme's 12px panel padding and icon
+ * margins. Compact the indicator when it shares the center box with the clock
+ * so the visible gap matches the clock's own padding instead of reading as a
+ * reserved empty slot.
+ */
+#panel .panel-button.toas-panel-center {
+  -natural-hpadding: 4px;
+  -minimum-hpadding: 4px;
+}
+
+#panel .panel-button.toas-panel-center .toas-status-icon {
+  margin: 0;
+  padding: 0;
+}
+
+/*
  * Recording uses a conventional semantic red rather than the user's accent
  * color so the state remains immediately recognizable.
  */

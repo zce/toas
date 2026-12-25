@@ -121,6 +121,7 @@ export class ToasIndicator extends PanelMenu.Button {
     }
 
     this._clearCenterSpacer()
+    this.remove_style_class_name('toas-panel-center')
 
     const container = this.container
     const parent = container.get_parent()
@@ -157,6 +158,7 @@ export class ToasIndicator extends PanelMenu.Button {
       return
     }
 
+    this.add_style_class_name('toas-panel-center')
     this._placeBesideClock(target, container, clockSide)
   }
 
