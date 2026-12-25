@@ -211,7 +211,7 @@ function buildInputGroup(settings) {
 
   const clockSideRow = new Adw.ComboRow({
     title: 'Clock side',
-    subtitle: 'Place the centered microphone to the left or right of the clock.',
+    subtitle: 'Place the microphone to the left or right of the clock; the clock shifts by half its width.',
     model: Gtk.StringList.new(['Left of clock', 'Right of clock']),
     selected: Math.max(0, CLOCK_SIDE_VALUES.indexOf(settings.get_string('clock-side')))
   })

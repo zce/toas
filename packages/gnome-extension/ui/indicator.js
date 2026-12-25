@@ -10,8 +10,7 @@ import { formatDuration, formatRelativeTime, previewText } from '../host/history
 import { resolvePanelPlacement } from './panel-placement.js'
 
 // Pull the capsule through the clock button's 12px outer padding so the two
-// capsules sit flush. The clock stays centered because the balance spacer
-// mirrors the indicator's full layout width.
+// capsules sit flush.
 const CENTER_CLOCK_OFFSET = 12
 
 // Top-bar indicator: microphone button plus the history menu. Primary click
@@ -35,7 +34,6 @@ export class ToasIndicator extends PanelMenu.Button {
     this._onRetrySession = onRetrySession
     this._onCanRetrySession = onCanRetrySession
     this._onPrivateModeChanged = onPrivateModeChanged
-    this._balanceSpacer = null
     this._rightPanelIndex = null
 
     // PanelMenu's built-in gesture opens the menu for every click. Route
@@ -125,8 +123,6 @@ export class ToasIndicator extends PanelMenu.Button {
       return
     }
 
-    this._clearCenterSpacer()
-
     const container = this.container
     container.translation_x = 0
     const parent = container.get_parent()
@@ -166,8 +162,9 @@ export class ToasIndicator extends PanelMenu.Button {
     this._placeBesideClock(target, container, clockSide)
   }
 
-  // Keep the clock itself centered by mirroring the indicator width on its
-  // opposite side. Only the indicator is interactive; the spacer is invisible.
+  // Insert the indicator immediately beside the clock. GNOME centers the whole
+  // center box, so the clock shifts by half the indicator width; that is the
+  // expected effect of choosing a clock-side placement.
   _placeBesideClock(centerBox, container, clockSide) {
     const clock = Main.panel.statusArea.dateMenu?.container
     if (!clock || clock.get_parent() !== centerBox) {
@@ -175,37 +172,13 @@ export class ToasIndicator extends PanelMenu.Button {
       return
     }
 
-    const spacer = new St.Widget({
-      name: 'toas-center-balance',
-      reactive: false,
-      can_focus: false
-    })
-    spacer.add_constraint(new Clutter.BindConstraint({
-      source: container,
-      coordinate: Clutter.BindCoordinate.WIDTH
-    }))
-    this._balanceSpacer = spacer
-
     if (clockSide === 'left') {
       centerBox.insert_child_below(container, clock)
-      centerBox.insert_child_above(spacer, clock)
     } else {
-      centerBox.insert_child_below(spacer, clock)
       centerBox.insert_child_above(container, clock)
     }
 
     container.translation_x = clockSide === 'left' ? CENTER_CLOCK_OFFSET : -CENTER_CLOCK_OFFSET
-  }
-
-  _clearCenterSpacer() {
-    if (this._balanceSpacer) {
-      const parent = this._balanceSpacer.get_parent()
-      if (parent) {
-        parent.remove_child(this._balanceSpacer)
-      }
-      this._balanceSpacer.destroy()
-      this._balanceSpacer = null
-    }
   }
 
   _onButtonPress(event) {
@@ -326,7 +299,6 @@ export class ToasIndicator extends PanelMenu.Button {
   }
 
   destroy() {
-    this._clearCenterSpacer()
     this._onToggle = null
     this._onClearHistory = null
     this._onOpenPreferences = null

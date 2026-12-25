@@ -242,8 +242,8 @@ To change the shortcut, click the shortcut button in Preferences. Escape cancels
 Backspace disables it.
 
 Preferences also controls where the microphone indicator lives in the top bar:
-**Left**, **Center** (to the left or right of the clock while keeping the clock centered),
-or **Right** (the default status area).
+**Left**, **Center** (to the left or right of the clock; this shifts the clock by half the
+indicator width), or **Right** (the default status area).
 
 ## Failure Handling
 
