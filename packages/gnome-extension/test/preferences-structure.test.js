@@ -13,6 +13,13 @@ test('Context group is mounted beside Processing', () => {
   expectTruthy(prefs.includes('return { processingGroup, contextGroup }'))
 })
 
+test('top bar placement controls are available in Voice Input', () => {
+  expectTruthy(prefs.includes("title: 'Top bar area'"))
+  expectTruthy(prefs.includes("title: 'Slot index'"))
+  expectTruthy(prefs.includes("model: Gtk.StringList.new(['Left', 'Center', 'Right'])"))
+  expectTruthy(prefs.includes("settings.get_int('panel-index')"))
+})
+
 test('preferences markup-sensitive text stays safe', () => {
   expectTruthy(prefs.includes("title: 'Recording &amp; History'"))
   expectTruthy(prefs.includes("new Adw.Banner({ title: '', revealed: false, use_markup: false })"))

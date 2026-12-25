@@ -7,6 +7,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js'
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 
 import { formatDuration, formatRelativeTime, previewText } from '../host/history.js'
+import { resolvePanelPlacement } from './panel-placement.js'
 
 // Top-bar indicator: microphone button plus the history menu. Primary click
 // toggles recording, secondary click opens the menu.
@@ -101,8 +102,38 @@ export class ToasIndicator extends PanelMenu.Button {
     this.render('idle')
   }
 
-  addToPanel(uuid) {
-    Main.panel.addToStatusArea(uuid, this)
+  addToPanel(uuid, placement = {}) {
+    const resolved = resolvePanelPlacement(placement.position, placement.index)
+    Main.panel.addToStatusArea(uuid, this, resolved.index, resolved.box)
+    this._applyPanelPlacement(resolved)
+  }
+
+  setPanelPlacement(placement = {}) {
+    this._applyPanelPlacement(resolvePanelPlacement(placement.position, placement.index))
+  }
+
+  _applyPanelPlacement({ box, index }) {
+    if (!this.container) {
+      return
+    }
+
+    const container = this.container
+    const parent = container.get_parent()
+    if (parent) {
+      parent.remove_child(container)
+    }
+
+    const boxes = {
+      left: Main.panel._leftBox,
+      center: Main.panel._centerBox,
+      right: Main.panel._rightBox
+    }
+    const target = boxes[box] ?? boxes.right
+    if (!target) {
+      return
+    }
+
+    target.insert_child_at_index(container, index)
   }
 
   _onButtonPress(event) {

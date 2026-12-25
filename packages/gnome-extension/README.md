@@ -241,6 +241,14 @@ expose a matching shortcut-release callback.
 To change the shortcut, click the shortcut button in Preferences. Escape cancels and
 Backspace disables it.
 
+Preferences also controls where the microphone indicator lives in the top bar:
+**Top bar area** selects **Left**, **Center**, or **Right** (the default status area).
+**Slot index** selects the zero-based insertion slot within that area; `-1` appends to the
+end. For example, with only the clock in the center area, index `0` places the indicator
+to its left and `1` to its right. Because other extensions share the same area, the index
+is a raw insertion slot rather than a guarantee relative to another item. Placing the
+indicator in the center area also shifts the clock by half the indicator width.
+
 ## Failure Handling
 
 Recording, processing, and insertion failures show the error in the overlay and send a
