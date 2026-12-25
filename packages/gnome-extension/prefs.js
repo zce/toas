@@ -158,7 +158,7 @@ export default class ToasPreferences extends ExtensionPreferences {
 function buildInputGroup(settings) {
   const group = new Adw.PreferencesGroup({
     title: 'Voice Input',
-    description: 'Set how voice input starts and delivers results.'
+    description: 'Set how voice input starts, where its indicator appears, and how results are delivered.'
   })
 
   const shortcutRow = new Adw.ActionRow({
@@ -200,7 +200,7 @@ function buildInputGroup(settings) {
   }
 
   const positionRow = new Adw.ComboRow({
-    title: 'Top bar position',
+    title: 'Top bar area',
     subtitle: 'Place the microphone in the left, center, or right top-bar area.',
     model: Gtk.StringList.new(['Left', 'Center', 'Right']),
     selected: Math.max(0, PANEL_POSITION_VALUES.indexOf(settings.get_string('panel-position')))
@@ -210,8 +210,8 @@ function buildInputGroup(settings) {
   })
 
   const indexRow = new Adw.SpinRow({
-    title: 'Panel index',
-    subtitle: 'Zero-based slot in the selected area; -1 appends to the end.',
+    title: 'Slot index',
+    subtitle: 'Zero-based slot inside the selected area; -1 appends to the end.',
     adjustment: new Gtk.Adjustment({
       lower: -1,
       upper: 99,

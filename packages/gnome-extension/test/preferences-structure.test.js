@@ -14,8 +14,8 @@ test('Context group is mounted beside Processing', () => {
 })
 
 test('top bar placement controls are available in Voice Input', () => {
-  expectTruthy(prefs.includes("title: 'Top bar position'"))
-  expectTruthy(prefs.includes("title: 'Panel index'"))
+  expectTruthy(prefs.includes("title: 'Top bar area'"))
+  expectTruthy(prefs.includes("title: 'Slot index'"))
   expectTruthy(prefs.includes("model: Gtk.StringList.new(['Left', 'Center', 'Right'])"))
   expectTruthy(prefs.includes("settings.get_int('panel-index')"))
 })
