@@ -1,12 +1,13 @@
 // Product processing configuration persistence and Host-owned runtime
-// snapshots. Provider values remain opaque maps so adding a Provider field
-// does not change this file or the GSettings schema.
+// snapshots projected onto the Core execution contract.
 
 import GLib from 'gi://GLib'
 
-import { createProcessor, processingError, resolveSelection } from '../core/process.js'
+import { createProcessor, processingError, resolveSelection, secretKey } from '../core/process.js'
 import { SoupHttpTransport } from './transport.js'
 import { wavHeader } from './wav.js'
+
+export const REFINE_PROVIDER_ID = 'openai-compatible'
 
 export const DEFAULT_REFINE_INSTRUCTIONS = `Refine the speech transcript into concise, natural written text.
 
@@ -31,13 +32,13 @@ Do not:
 
 Output only the refined text, without quotation marks, code fences, labels, or commentary.`
 
-// Stored JSON that fails to parse falls back to the product defaults.
+// Stored JSON that fails to parse falls back cleanly to product defaults.
 export function readProcessingConfig(settings, providerRegistry) {
   let stored = null
   try {
     stored = JSON.parse(settings.get_string('processing-config') || '{}')
   } catch {
-    // A broken persisted config falls back to the product defaults below.
+    // Broken JSON falls back to defaults below.
   }
   return normalizeProcessingConfig(stored ?? {}, providerRegistry)
 }
@@ -46,60 +47,61 @@ export function writeProcessingConfig(settings, config) {
   settings.set_string('processing-config', JSON.stringify(config))
 }
 
-// Switches the selection's provider, remembering per-provider selection
-// values so switching back restores what the user last chose.
-export function switchProcessingProvider(config, role, providerId, providerRegistry) {
-  const selection = config[role]
-  const valuesByProvider = config.selectionValues[role]
-  valuesByProvider[selection.provider] = { ...selection.values }
-  selection.provider = providerId
-  selection.values = selectionValues(valuesByProvider[providerId], providerRegistry.get(providerId), role === 'primary' ? 'audio' : 'text')
+// Switches the active transcription provider while preserving per-provider
+// settings directly under config.transcription.providers.
+export function selectTranscriptionProvider(config, providerId, providerRegistry) {
+  const valid = validProvider(providerId, providerRegistry, 'audio')
+  if (!valid) {
+    return null
+  }
+  config.transcription.provider = valid
+  return ensureTranscriptionEntry(config.transcription.providers, valid, providerRegistry)
 }
 
 export function normalizeProcessingConfig(stored, providerRegistry) {
   const source = isObject(stored) ? stored : {}
-  const primaryProvider = validProvider(source.primary?.provider, providerRegistry, 'audio') ?? firstProvider(providerRegistry, 'audio')
-  const refineProvider = validProvider(source.refine?.provider, providerRegistry, 'text', true) ?? firstProvider(providerRegistry, 'text', true)
-  const remembered = {
-    primary: copyObjectMap(source.selectionValues?.primary),
-    refine: copyObjectMap(source.selectionValues?.refine)
+  const activeProvider = validProvider(source.transcription?.provider, providerRegistry, 'audio') ?? firstProvider(providerRegistry, 'audio')
+  const providersMap = copyObjectMap(source.transcription?.providers)
+  if (activeProvider) {
+    ensureTranscriptionEntry(providersMap, activeProvider, providerRegistry)
   }
 
   return {
-    providers: copyObjectMap(source.providers),
-    selectionValues: remembered,
-    primary: {
-      provider: primaryProvider,
-      values: selectionValues(
-        source.primary?.provider === primaryProvider ? source.primary?.values : remembered.primary[primaryProvider],
-        providerRegistry.get(primaryProvider),
-        'audio'
-      )
+    transcription: {
+      provider: activeProvider,
+      providers: providersMap
     },
     refine: {
       enabled: Boolean(source.refine?.enabled),
-      provider: refineProvider,
-      values: selectionValues(
-        source.refine?.provider === refineProvider ? source.refine?.values : remembered.refine[refineProvider],
-        providerRegistry.get(refineProvider),
-        'text'
-      ),
+      baseUrl: typeof source.refine?.baseUrl === 'string' ? source.refine.baseUrl : '',
+      model: typeof source.refine?.model === 'string' ? source.refine.model : '',
+      reasoningEffort: source.refine?.reasoningEffort === 'none' ? 'none' : 'default',
       instructions: typeof source.refine?.instructions === 'string' ? source.refine.instructions : DEFAULT_REFINE_INSTRUCTIONS,
       onError: source.refine?.onError === 'abort' ? 'abort' : 'fallback'
     }
   }
 }
 
-// Provider manifest defaults first, so stored user values override them.
-function selectionValues(stored, provider, input) {
-  return {
-    ...(provider?.manifest?.defaults?.[input] || {}),
-    ...(isObject(stored) ? stored : {})
+function ensureTranscriptionEntry(providersMap, providerId, providerRegistry) {
+  const provider = providerRegistry.get(providerId)
+  const existing = isObject(providersMap[providerId]) ? providersMap[providerId] : {}
+  const merged = {
+    ...(provider?.manifest?.defaults?.audio || {}),
+    ...existing
   }
+  providersMap[providerId] = merged
+  return merged
 }
 
 export function providerIdsFor(providerRegistry, input, instructions = false) {
   return [...providerRegistry].filter(([, provider]) => provider.supports(input, { instructions })).map(([id]) => id)
+}
+
+export function refineProviderIdFor(providerRegistry) {
+  if (!providerRegistry) {
+    return REFINE_PROVIDER_ID
+  }
+  return firstProvider(providerRegistry, 'text', true) ?? REFINE_PROVIDER_ID
 }
 
 function firstProvider(providerRegistry, input, instructions = false) {
@@ -122,40 +124,96 @@ function isObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-// Executes the current configuration with environment-variable fallbacks
-// filled in. Produces the immutable per-run view the Core receives.
-export function snapshotProcessingConfig(settings, providers) {
-  const config = readProcessingConfig(settings, providers)
+function nonEmptyString(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
 
-  for (const [providerId, provider] of providers) {
-    const values = (config.providers[providerId] ??= {})
-    for (const field of provider.manifest.fields || []) {
-      if (field.type === 'secret') {
-        continue
-      }
-      // Empty URLs reset to an environment override or the manifest default.
-      const value = values[field.key]
-      if (value != null && !(field.type === 'url' && !String(value).trim())) {
-        continue
-      }
-      const envValue = firstEnvValue(field.env)
-      if (envValue) {
-        values[field.key] = envValue
-      } else if (field.type === 'url' && value != null) {
-        delete values[field.key]
+// Projects the persisted product config onto the Core execution contract
+// ({ providers, primary, refine }), applying optional env-var fallbacks.
+export function toCoreConfig(config, providers, { resolveEnv = false } = {}) {
+  const coreProviders = {}
+  const transcriptionId = config.transcription?.provider
+  const transcriptionProvider = providers.get(transcriptionId)
+  const transcriptionRecord = config.transcription?.providers?.[transcriptionId] || {}
+
+  const primaryProviderValues = {}
+  const primarySelectionValues = { ...(transcriptionProvider?.manifest?.defaults?.audio || {}) }
+
+  const providerFieldKeys = new Set()
+  for (const field of transcriptionProvider?.manifest?.fields || []) {
+    if (field.type === 'secret') {
+      continue
+    }
+    providerFieldKeys.add(field.key)
+    const rawValue = transcriptionRecord[field.key]
+    if (rawValue != null && !(field.type === 'url' && !nonEmptyString(rawValue))) {
+      primaryProviderValues[field.key] = rawValue
+    } else if (resolveEnv) {
+      const envMatch = activeEnvVar(field.env)
+      if (envMatch) {
+        primaryProviderValues[field.key] = envMatch.value
       }
     }
   }
 
-  return config
+  for (const [key, value] of Object.entries(transcriptionRecord)) {
+    if (!providerFieldKeys.has(key)) {
+      primarySelectionValues[key] = value
+    }
+  }
+
+  if (transcriptionId) {
+    coreProviders[transcriptionId] = primaryProviderValues
+  }
+
+  const refineProviderId = refineProviderIdFor(providers)
+  const refineProvider = providers.get(refineProviderId)
+  const refineUrlField = refineProvider?.manifest?.fields?.find(field => field.type === 'url')
+
+  let refineUrl = nonEmptyString(config.refine?.baseUrl)
+  if (!refineUrl && resolveEnv && refineUrlField) {
+    refineUrl = activeEnvVar(refineUrlField.env)?.value ?? ''
+  }
+
+  if (refineProviderId) {
+    const existing = coreProviders[refineProviderId] ?? {}
+    if (refineUrl && refineUrlField) {
+      coreProviders[refineProviderId] = { ...existing, [refineUrlField.key]: refineUrl }
+    } else if (!coreProviders[refineProviderId]) {
+      coreProviders[refineProviderId] = {}
+    }
+  }
+
+  return {
+    providers: coreProviders,
+    primary: {
+      provider: transcriptionId,
+      values: primarySelectionValues
+    },
+    refine: {
+      enabled: Boolean(config.refine?.enabled),
+      provider: refineProviderId,
+      values: {
+        model: config.refine?.model ?? '',
+        reasoningEffort: config.refine?.reasoningEffort === 'none' ? 'none' : 'default'
+      },
+      instructions: config.refine?.instructions ?? DEFAULT_REFINE_INSTRUCTIONS,
+      onError: config.refine?.onError === 'abort' ? 'abort' : 'fallback'
+    }
+  }
+}
+
+// Builds the immutable per-run Core config with environment-variable fallbacks.
+export function snapshotProcessingConfig(settings, providers) {
+  return toCoreConfig(readProcessingConfig(settings, providers), providers, { resolveEnv: true })
 }
 
 export function snapshotProviderSecrets(settings, providers) {
   const secrets = {}
-  const stored = settings.get_value('provider-secrets')?.deep_unpack() ?? {}
+  const stored = readStoredSecretsMap(settings)
 
   for (const [storageKey, value] of Object.entries(stored)) {
-    const trimmed = String(value ?? '').trim()
+    const trimmed = nonEmptyString(value)
     if (trimmed) {
       secrets[storageKey] = trimmed
     }
@@ -166,18 +224,35 @@ export function snapshotProviderSecrets(settings, providers) {
       if (field.type !== 'secret') {
         continue
       }
-      const key = `providers/${providerId}/${field.key}`
+      const key = secretKey(providerId, field.key)
       if (secrets[key]) {
         continue
       }
-      const envValue = firstEnvValue(field.env)
-      if (envValue) {
-        secrets[key] = envValue
+      const envMatch = activeEnvVar(field.env)
+      if (envMatch) {
+        secrets[key] = envMatch.value
       }
     }
   }
 
   return secrets
+}
+
+export function readProviderSecret(settings, providerId, fieldKey) {
+  const stored = readStoredSecretsMap(settings)
+  return nonEmptyString(stored[secretKey(providerId, fieldKey)])
+}
+
+export function writeProviderSecret(settings, providerId, fieldKey, value) {
+  const stored = readStoredSecretsMap(settings)
+  const key = secretKey(providerId, fieldKey)
+  const trimmed = nonEmptyString(value)
+  if (trimmed) {
+    stored[key] = trimmed
+  } else {
+    delete stored[key]
+  }
+  settings.set_value('provider-secrets', new GLib.Variant('a{ss}', stored))
 }
 
 export function snapshotContext(settings) {
@@ -200,14 +275,26 @@ export function primaryReady(settings, providers) {
   }
 }
 
-function firstEnvValue(names = []) {
-  for (const name of names) {
+export function activeEnvVar(names = []) {
+  for (const name of names || []) {
     const value = GLib.getenv(name)?.trim()
     if (value) {
-      return value
+      return { name, value }
     }
   }
   return null
+}
+
+function readStoredSecretsMap(settings) {
+  if (typeof settings?.get_value !== 'function') {
+    return {}
+  }
+  try {
+    const raw = settings.get_value('provider-secrets')?.deep_unpack()
+    return isObject(raw) ? { ...raw } : {}
+  } catch {
+    return {}
+  }
 }
 
 // Verifies one configured selection by running the real Processor once.
@@ -248,7 +335,9 @@ export async function runConnectionTest({ settings, providers, role }) {
       runtime: { transport, clock: { now: () => 0 } }
     })
     const input =
-      role === 'primary' ? { kind: 'audio', base64: silenceWavBase64(16000), mimeType: 'audio/wav', sampleRate: 16000, durationMs: 250 } : { kind: 'text', text: 'Reply with OK.' }
+      role === 'primary'
+        ? { kind: 'audio', base64: silenceWavBase64(16000), mimeType: 'audio/wav', sampleRate: 16000, durationMs: 250 }
+        : { kind: 'text', text: 'Reply with OK.' }
 
     try {
       await processor.process({

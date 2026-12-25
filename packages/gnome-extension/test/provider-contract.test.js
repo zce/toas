@@ -11,6 +11,7 @@ test('every registered Provider extends the shared template', () => {
     expectTruthy(provider instanceof Provider)
     expectEqual(provider.id, id)
   }
+  expectEqual([...providers.keys()].sort(), ['doubao', 'mimo', 'openai-compatible', 'qwen'])
 })
 
 test('manifest required fields are validated once by the Provider template', () => {
@@ -28,8 +29,9 @@ test('manifest required fields are validated once by the Provider template', () 
   )
 })
 
-test('MiMo defaults to the API endpoint and preserves explicit overrides', () => {
+test('MiMo defaults to the API endpoint, is audio-only, and preserves explicit overrides', () => {
   const mimo = providers.get('mimo')
+  expectEqual(mimo.manifest.support, { inputs: ['audio'], instructions: false })
   expectEqual(mimo.manifest.fields.find(field => field.key === 'endpoint').default, 'https://api.xiaomimimo.com/v1')
 
   const resolved = mimo.resolve({
@@ -39,6 +41,14 @@ test('MiMo defaults to the API endpoint and preserves explicit overrides', () =>
   })
   expectEqual(resolved.issues, [])
   expectEqual(resolved.config.endpoint, 'https://token-plan-cn.xiaomimimo.com/v1')
+  expectEqual(resolved.capabilities, { inputs: ['audio'], instructions: false, context: false })
+
+  const invalidScheme = mimo.resolve({
+    providerValues: { endpoint: 'http://insecure.example/v1' },
+    values: { model: 'mimo-v2.5-asr' },
+    secretPresence: PRESENT
+  })
+  expectEqual(invalidScheme.issues[0]?.code, 'invalid')
 })
 
 test('Doubao presents Model while forwarding it as the Speech API resource ID', () => {
@@ -55,8 +65,10 @@ test('Doubao presents Model while forwarding it as the Speech API resource ID', 
 test('manifest support is discovery only and resolved capabilities are explicit', () => {
   const qwen = providers.get('qwen')
   expectEqual(qwen.manifest.support.inputs, ['audio'])
-  expectEqual(qwen.manifest.fields.find(field => field.key === 'endpoint').default,
-    'https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation')
+  expectEqual(
+    qwen.manifest.fields.find(field => field.key === 'endpoint').default,
+    'https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation'
+  )
   const resolved = qwen.resolve({
     providerValues: { endpoint: '' },
     values: { model: 'qwen-audio-3.1-asr-flash' },
@@ -69,27 +81,33 @@ test('manifest support is discovery only and resolved capabilities are explicit'
   })
 })
 
-test('MiMo role decides audio or Refine regardless of the model ID', () => {
-  const provider = providers.get('mimo')
-  const resolve = (model, role) => provider.resolve({
-    providerValues: { endpoint: 'https://example.test/v1' },
-    values: { model }, secretPresence: PRESENT, role
-  })
-  expectEqual(resolve('future-asr', 'primary').capabilities.inputs, ['audio'])
-  expectEqual(resolve('future-text', 'refine').capabilities.inputs, ['text'])
-  expectEqual(resolve('future-text', 'refine').issues, [])
-  expectEqual(resolve('', 'primary').issues[0].path, 'values.model')
-})
+test('OpenAI-compatible accepts http/https base URLs, arbitrary models, and standard reasoningEffort', () => {
+  const provider = providers.get('openai-compatible')
+  for (const baseUrl of ['https://api.openai.com/v1', 'http://localhost:11434/v1']) {
+    const resolved = provider.resolve({
+      providerValues: { baseUrl },
+      values: { model: 'custom-model-id' },
+      secretPresence: PRESENT
+    })
+    expectEqual(resolved.issues, [], baseUrl)
+    expectEqual(resolved.config.reasoningEffort, 'default')
+    expectEqual(resolved.capabilities, { inputs: ['text'], instructions: true, context: true })
+  }
 
-test('OpenAI-compatible accepts arbitrary models under its fixed text contract', () => {
-  const resolved = providers.get('openai-compatible').resolve({
-    providerValues: { endpoint: 'https://example.test/v1' },
+  const off = provider.resolve({
+    providerValues: { baseUrl: 'https://api.openai.com/v1' },
+    values: { model: 'gpt-5.4-mini', reasoningEffort: 'none' },
+    secretPresence: PRESENT
+  })
+  expectEqual(off.issues, [])
+  expectEqual(off.config.reasoningEffort, 'none')
+
+  const invalid = provider.resolve({
+    providerValues: { baseUrl: 'ftp://example.test/v1' },
     values: { model: 'custom-model-id' },
     secretPresence: PRESENT
   })
-  expectEqual(resolved.issues, [])
-  expectEqual(resolved.capabilities.inputs, ['text'])
-  expectEqual(resolved.capabilities.instructions, true)
+  expectEqual(invalid.issues[0]?.code, 'invalid')
 })
 
 await run()

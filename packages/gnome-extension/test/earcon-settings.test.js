@@ -21,12 +21,12 @@ test('recording cue settings preserve independent defaults', () => {
 
 test('legacy HUD is the default, matrix HUD is opt-in', () => {
   const xml = read('schemas/org.gnome.shell.extensions.toas.gschema.xml')
-  const prefs = read('prefs.js')
+  const pages = read('ui/prefs/pages.js')
   const extension = read('extension.js')
 
   expectTruthy(xml.includes('<key name="experimental-matrix-hud" type="b">\n      <default>false</default>'))
-  expectTruthy(prefs.includes("title: 'Experimental UI'"))
-  expectTruthy(prefs.includes("settings.bind('experimental-matrix-hud', matrixHud, 'active'"))
+  expectTruthy(pages.includes("title: 'Experimental UI'"))
+  expectTruthy(pages.includes("settings.bind('experimental-matrix-hud', matrixHud, 'active'"))
   expectTruthy(extension.includes("this._matrixHud = this._settings.get_boolean('experimental-matrix-hud')"))
   expectTruthy(extension.includes("this._settings.connect('changed::experimental-matrix-hud'"))
   expectTruthy(extension.includes('this._overlay.replaceView('))

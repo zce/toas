@@ -40,8 +40,7 @@ export default class ToasExtension extends Extension {
         onListHistory: () => this._listHistory(),
         onCopySession: entry => this._copySession(entry, notifier),
         onRetrySession: entry => this._retrySession(entry, notifier),
-        onCanRetrySession: entry => this._history.resolveAudio(entry).available,
-        onPrivateModeChanged: enabled => this._setPrivateMode(enabled)
+        onCanRetrySession: entry => this._history.resolveAudio(entry).available
       })
       this._privateModeChangedId = this._settings.connect('changed::private-mode', () =>
         this._indicator?.setPrivateMode(this._settings.get_boolean('private-mode'))
@@ -212,10 +211,6 @@ export default class ToasExtension extends Extension {
   _guardReadyToRecord() {
     const ready = this._coreRunner?.primaryReady() ?? false
     return !this._onboarding.guardUnconfigured(ready)
-  }
-
-  _setPrivateMode(enabled) {
-    this._settings?.set_boolean('private-mode', Boolean(enabled))
   }
 
   _clearHistory() {

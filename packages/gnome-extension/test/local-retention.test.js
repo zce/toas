@@ -128,7 +128,7 @@ function makeStoredSession({ recordingLimit = 20, privateMode = false, coreError
 test('settings schema defines persistent privacy and recent-history defaults', () => {
   const root = GLib.get_current_dir()
   const schema = readText(`${root}/schemas/org.gnome.shell.extensions.toas.gschema.xml`)
-  const prefs = readText(`${root}/prefs.js`)
+  const pages = readText(`${root}/ui/prefs/pages.js`)
 
   const privateMode = schemaKey(schema, 'private-mode')
   expectTruthy(privateMode.includes('type="b"'))
@@ -141,7 +141,7 @@ test('settings schema defines persistent privacy and recent-history defaults', (
   const recordingLimit = schemaKey(schema, 'recording-limit')
   expectTruthy(recordingLimit.includes('<range min="0" max="1000"/>'))
   expectTruthy(recordingLimit.includes('<default>20</default>'))
-  expectTruthy(/spinRow\(settings,\s*'recording-limit',\s*'Saved recordings',\s*0,\s*1000,/.test(prefs))
+  expectTruthy(/key:\s*'recording-limit'[\s\S]*?title:\s*'Saved recordings'[\s\S]*?lower:\s*0[\s\S]*?upper:\s*1000/.test(pages))
 })
 
 test('saved recordings zero keeps successful text history but removes audio file', async () => {

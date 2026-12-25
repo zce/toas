@@ -100,12 +100,17 @@ class FakeSettings {
 
 function baseConfig({ refineEnabled = true } = {}) {
   return {
-    providers: {},
-    primary: { provider: 'primary-audio', values: { model: 'asr-1' } },
+    transcription: {
+      provider: 'primary-audio',
+      providers: {
+        'primary-audio': { model: 'asr-1' }
+      }
+    },
     refine: {
       enabled: refineEnabled,
-      provider: 'refine-text',
-      values: { model: 'refine-1' },
+      baseUrl: 'https://example.test',
+      model: 'refine-1',
+      reasoningEffort: 'default',
       instructions: 'Tidy up the text.',
       onError: 'fallback'
     }
@@ -195,7 +200,10 @@ test('no-text from silent audio counts as a successful round trip', async () => 
     reply: { text: '' }
   })
   const config = {
-    primary: { provider: 'primary-audio', values: { model: 'asr-1' } },
+    transcription: {
+      provider: 'primary-audio',
+      providers: { 'primary-audio': { model: 'asr-1' } }
+    },
     refine: { enabled: false }
   }
 
@@ -216,7 +224,7 @@ test('no-text from silent audio counts as a successful round trip', async () => 
 
 test('configuration issues surface as errors, not fake success', async () => {
   const config = baseConfig()
-  config.refine.values.model = ''
+  config.refine.model = ''
   let threw = null
   try {
     await runConnectionTest({

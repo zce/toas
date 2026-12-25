@@ -107,8 +107,11 @@ function baseConfig({ provider = 'qwen', refine = { enabled: false } } = {}) {
 const SECRETS = {
   [secretKey('qwen', 'key')]: 'qwen-secret',
   [secretKey('mimo', 'key')]: 'mimo-secret',
-  [secretKey('openai', 'key')]: 'openai-secret',
   [secretKey('openai-compatible', 'key')]: 'compatible-secret'
+}
+
+const REFINE_PROVIDERS = {
+  'openai-compatible': { baseUrl: 'https://refine.example.test/v1' }
 }
 
 test('qwen only: disabled refine makes exactly one call and one trace entry', async () => {
@@ -132,17 +135,18 @@ test('qwen only: disabled refine makes exactly one call and one trace entry', as
   expectEqual(result.warning, null)
 })
 
-test('qwen to mimo: refine runs the configured provider in order', async () => {
+test('qwen to openai-compatible: refine runs the configured provider in order', async () => {
   const transport = new FakeTransport({
-    responses: [dashscopeResponse('raw transcript'), chatResponse('refined text', { model: 'mimo-text' })]
+    responses: [dashscopeResponse('raw transcript'), chatResponse('refined text', { model: 'gemma4' })]
   })
   const result = await runCore({
     config: {
+      providers: REFINE_PROVIDERS,
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
       refine: {
         enabled: true,
-        provider: 'mimo',
-        values: { model: 'mimo-v2.6-flash' },
+        provider: 'openai-compatible',
+        values: { model: 'gemma4' },
         instructions: 'Refine without changing meaning.',
         onError: 'fallback'
       }
@@ -156,11 +160,11 @@ test('qwen to mimo: refine runs the configured provider in order', async () => {
 
   expectEqual(transport.requests.length, 2)
   expectTruthy(transport.requests[0].url.includes('qianwenaiapi.com'))
-  expectTruthy(transport.requests[1].url.includes('api.xiaomimimo.com'))
+  expectEqual(transport.requests[1].url, 'https://refine.example.test/v1/chat/completions')
   expectEqual(result.text, 'refined text')
   expectEqual(result.trace.length, 2)
   expectEqual(result.trace[0].provider, 'qwen')
-  expectEqual(result.trace[1].provider, 'mimo')
+  expectEqual(result.trace[1].provider, 'openai-compatible')
   expectEqual(result.trace[1].input, 'text')
   expectEqual(result.warning, null)
 
@@ -168,18 +172,18 @@ test('qwen to mimo: refine runs the configured provider in order', async () => {
   expectTruthy(JSON.stringify(transport.requests[1].body).includes('Refine without changing meaning.'))
 })
 
-test('mimo refine endpoint that already carries the path is never double-appended', async () => {
+test('refine endpoint that already carries the path is never double-appended', async () => {
   const transport = new FakeTransport({
     responses: [dashscopeResponse('raw transcript'), chatResponse('refined text')]
   })
   await runCore({
     config: {
-      providers: { mimo: { endpoint: 'https://token-plan-cn.xiaomimimo.com/v1/chat/completions' } },
+      providers: { 'openai-compatible': { baseUrl: 'https://refine.example.test/v1/chat/completions' } },
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
       refine: {
         enabled: true,
-        provider: 'mimo',
-        values: { model: 'mimo-v2.6-flash' },
+        provider: 'openai-compatible',
+        values: { model: 'gemma4' },
         instructions: 'Refine without changing meaning.',
         onError: 'fallback'
       }
@@ -191,21 +195,21 @@ test('mimo refine endpoint that already carries the path is never double-appende
     signal: null
   })
 
-  expectEqual(transport.requests[1].url, 'https://token-plan-cn.xiaomimimo.com/v1/chat/completions')
+  expectEqual(transport.requests[1].url, 'https://refine.example.test/v1/chat/completions')
 })
 
-test('mimo refine endpoint with trailing slashes gets a single path appended', async () => {
+test('refine endpoint with trailing slashes gets a single path appended', async () => {
   const transport = new FakeTransport({
     responses: [dashscopeResponse('raw transcript'), chatResponse('refined text')]
   })
   await runCore({
     config: {
-      providers: { mimo: { endpoint: 'https://token-plan-cn.xiaomimimo.com/v1/' } },
+      providers: { 'openai-compatible': { baseUrl: 'https://refine.example.test/v1/' } },
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
       refine: {
         enabled: true,
-        provider: 'mimo',
-        values: { model: 'mimo-v2.6-flash' },
+        provider: 'openai-compatible',
+        values: { model: 'gemma4' },
         instructions: 'Refine without changing meaning.',
         onError: 'fallback'
       }
@@ -217,19 +221,20 @@ test('mimo refine endpoint with trailing slashes gets a single path appended', a
     signal: null
   })
 
-  expectEqual(transport.requests[1].url, 'https://token-plan-cn.xiaomimimo.com/v1/chat/completions')
+  expectEqual(transport.requests[1].url, 'https://refine.example.test/v1/chat/completions')
 })
 
-test('mimo to openai: cross-provider composition has no special casing', async () => {
+test('mimo to openai-compatible: cross-provider composition uses independent credentials', async () => {
   const transport = new FakeTransport({
     responses: [chatResponse('mimo primary'), chatResponse('openai refined')]
   })
   const result = await runCore({
     config: {
+      providers: { 'openai-compatible': { baseUrl: 'https://api.openai.com/v1' } },
       primary: { provider: 'mimo', values: { model: 'mimo-v2.5-asr', language: 'auto' } },
       refine: {
         enabled: true,
-        provider: 'openai',
+        provider: 'openai-compatible',
         values: { model: 'gpt-4o-mini' },
         instructions: 'Polish.',
         onError: 'abort'
@@ -244,42 +249,13 @@ test('mimo to openai: cross-provider composition has no special casing', async (
 
   expectEqual(transport.requests.length, 2)
   expectEqual(transport.requests[0].url, 'https://api.xiaomimimo.com/v1/chat/completions')
+  expectEqual(transport.requests[0].headers.Authorization, 'Bearer mimo-secret')
   expectEqual(transport.requests[1].url, 'https://api.openai.com/v1/chat/completions')
+  expectEqual(transport.requests[1].headers.Authorization, 'Bearer compatible-secret')
   expectEqual(
     result.trace.map(t => t.provider),
-    ['mimo', 'openai']
+    ['mimo', 'openai-compatible']
   )
-})
-
-test('mimo to mimo: one shared credential source, independent models', async () => {
-  const transport = new FakeTransport({
-    responses: [chatResponse('primary out'), chatResponse('refine out')]
-  })
-  const result = await runCore({
-    config: {
-      primary: { provider: 'mimo', values: { model: 'mimo-v2.5-asr' } },
-      refine: {
-        enabled: true,
-        provider: 'mimo',
-        values: { model: 'mimo-v2.6-flash' },
-        instructions: 'Clean up.',
-        onError: 'fallback'
-      }
-    },
-    audio: AUDIO,
-    context: CONTEXT,
-    secrets: SECRETS,
-    runtime: runtimeFor(transport),
-    signal: null
-  })
-
-  expectEqual(transport.requests.length, 2)
-  expectEqual(transport.requests[0].headers.Authorization, 'Bearer mimo-secret')
-  expectEqual(transport.requests[1].headers.Authorization, 'Bearer mimo-secret')
-  expectEqual(transport.requests[0].body.model, 'mimo-v2.5-asr')
-  expectEqual(transport.requests[1].body.model, 'mimo-v2.6-flash')
-  expectEqual(result.trace[0].model, 'mimo-v2.5-asr')
-  expectEqual(result.trace[1].model, 'mimo-v2.6-flash')
 })
 
 test('empty context is valid', async () => {
@@ -306,11 +282,12 @@ test('role-specific deadlines preserve Refine timeout fallback', async () => {
   })
   const result = await runCore({
     config: {
+      providers: REFINE_PROVIDERS,
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
       refine: {
         enabled: true,
-        provider: 'mimo',
-        values: { model: 'mimo-v2.6-flash' },
+        provider: 'openai-compatible',
+        values: { model: 'gemma4' },
         instructions: 'Polish.',
         onError: 'fallback'
       }
@@ -334,11 +311,12 @@ test('refine fallback returns primary text with warning and failed trace', async
   })
   const result = await runCore({
     config: {
+      providers: REFINE_PROVIDERS,
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
       refine: {
         enabled: true,
-        provider: 'mimo',
-        values: { model: 'mimo-v2.6-flash' },
+        provider: 'openai-compatible',
+        values: { model: 'gemma4' },
         instructions: 'x',
         onError: 'fallback'
       }
@@ -355,7 +333,7 @@ test('refine fallback returns primary text with warning and failed trace', async
   expectEqual(result.trace[0].status, 'ok')
   expectEqual(result.trace[1].status, 'error')
   expectEqual(result.warning.type, 'refine-failed')
-  expectEqual(result.warning.provider, 'mimo')
+  expectEqual(result.warning.provider, 'openai-compatible')
 })
 
 test('refine abort fails the whole attempt', async () => {
@@ -366,11 +344,12 @@ test('refine abort fails the whole attempt', async () => {
   try {
     await runCore({
       config: {
+        providers: REFINE_PROVIDERS,
         primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
         refine: {
           enabled: true,
-          provider: 'mimo',
-          values: { model: 'mimo-v2.6-flash' },
+          provider: 'openai-compatible',
+          values: { model: 'gemma4' },
           instructions: 'x',
           onError: 'abort'
         }
@@ -397,11 +376,12 @@ test('primary failure fails the attempt with zero refine calls', async () => {
   try {
     await runCore({
       config: {
+        providers: REFINE_PROVIDERS,
         primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
         refine: {
           enabled: true,
-          provider: 'mimo',
-          values: { model: 'mimo-v2.6-flash' },
+          provider: 'openai-compatible',
+          values: { model: 'gemma4' },
           instructions: 'x',
           onError: 'fallback'
         }
@@ -618,11 +598,12 @@ test('cancel during refine never converts into a fallback warning', async () => 
   try {
     await runCore({
       config: {
+        providers: REFINE_PROVIDERS,
         primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
         refine: {
           enabled: true,
-          provider: 'mimo',
-          values: { model: 'mimo-v2.6-flash' },
+          provider: 'openai-compatible',
+          values: { model: 'gemma4' },
           instructions: 'x',
           onError: 'fallback'
         }
@@ -645,11 +626,12 @@ test('context is delivered verbatim only to roles that support it', async () => 
   const transport = new FakeTransport({ responses: [chatResponse('p'), chatResponse('r')] })
   await runCore({
     config: {
+      providers: REFINE_PROVIDERS,
       primary: { provider: 'mimo', values: { model: 'mimo-v2.5-asr' } },
       refine: {
         enabled: true,
-        provider: 'mimo',
-        values: { model: 'mimo-v2.6-flash' },
+        provider: 'openai-compatible',
+        values: { model: 'gemma4' },
         instructions: 'x',
         onError: 'fallback'
       }
@@ -706,11 +688,12 @@ test('trace and warnings never carry credentials or context contents', async () 
   })
   const result = await runCore({
     config: {
+      providers: REFINE_PROVIDERS,
       primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
       refine: {
         enabled: true,
-        provider: 'mimo',
-        values: { model: 'mimo-v2.6-flash' },
+        provider: 'openai-compatible',
+        values: { model: 'gemma4' },
         instructions: 'confidential-instructions',
         onError: 'fallback'
       }
@@ -724,7 +707,7 @@ test('trace and warnings never carry credentials or context contents', async () 
 
   const serialized = JSON.stringify(result)
   expectEqual(serialized.includes('qwen-secret'), false)
-  expectEqual(serialized.includes('mimo-secret'), false)
+  expectEqual(serialized.includes('compatible-secret'), false)
   expectEqual(serialized.includes('usePaymentMethods'), false)
   expectEqual(serialized.includes('confidential-instructions'), false)
   expectEqual(serialized.includes('Bearer'), false)
@@ -835,8 +818,8 @@ test('resolved input capabilities, not Provider identity, decide product suitabi
   try {
     await runCore({
       config: {
-        providers: {},
-        primary: { provider: 'openai', values: { model: 'gpt-4o-mini' } },
+        providers: REFINE_PROVIDERS,
+        primary: { provider: 'openai-compatible', values: { model: 'gpt-4o-mini' } },
         refine: { enabled: false }
       },
       audio: AUDIO,

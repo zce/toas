@@ -37,14 +37,17 @@ test('refine configuration failure obeys fallback policy', async () => {
   const transport = new FakeTransport()
   const result = await coreProcess({
     config: {
+      providers: {
+        'openai-compatible': { baseUrl: 'https://api.example.test/v1' }
+      },
       primary: {
         provider: 'qwen',
         values: { model: 'fun-asr-flash-2026-06-15' }
       },
       refine: {
         enabled: true,
-        provider: 'mimo',
-        values: { model: 'mimo-v2.6-flash' },
+        provider: 'openai-compatible',
+        values: { model: 'gemma4' },
         instructions: 'Polish the transcript.',
         onError: 'fallback'
       }
@@ -71,10 +74,10 @@ test('refine configuration failure obeys fallback policy', async () => {
   expectEqual(result.text, 'primary text')
   expectEqual(result.trace.length, 2)
   expectEqual(result.trace[0].status, 'ok')
-  expectEqual(result.trace[1].provider, 'mimo')
+  expectEqual(result.trace[1].provider, 'openai-compatible')
   expectEqual(result.trace[1].status, 'error')
   expectEqual(result.warning.type, 'refine-failed')
-  expectEqual(result.warning.provider, 'mimo')
+  expectEqual(result.warning.provider, 'openai-compatible')
   expectTruthy(result.warning.message.includes('API key'))
 })
 

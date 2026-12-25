@@ -16,7 +16,7 @@ export class ToasIndicator extends PanelMenu.Button {
     GObject.registerClass(this)
   }
 
-  constructor({ onToggle, onClearHistory, onOpenPreferences, onListHistory, onCopySession, onRetrySession, onCanRetrySession, onPrivateModeChanged }) {
+  constructor({ onToggle, onClearHistory, onOpenPreferences, onListHistory, onCopySession, onRetrySession, onCanRetrySession }) {
     super(0.5, 'toas')
     this.name = 'toas-indicator'
     this.menu.actor.name = 'toas-menu'
@@ -29,7 +29,8 @@ export class ToasIndicator extends PanelMenu.Button {
     this._onCopySession = onCopySession
     this._onRetrySession = onRetrySession
     this._onCanRetrySession = onCanRetrySession
-    this._onPrivateModeChanged = onPrivateModeChanged
+    this._privateMode = false
+    this._recording = false
 
     // PanelMenu's built-in gesture opens the menu for every click. Route
     // mouse buttons explicitly so the primary action stays one click away.
@@ -61,19 +62,6 @@ export class ToasIndicator extends PanelMenu.Button {
     scrollView.add_child(this._historySection.actor)
     scrollSection.actor.add_child(scrollView)
     this.menu.addMenuItem(scrollSection)
-
-    // Persisted preference: private voice inputs leave no local history and
-    // their recordings are deleted once processed.
-    this._privateModeItem = new PopupMenu.PopupSwitchMenuItem('Private mode', false, { reactive: true })
-    this._privateModeItem.name = 'toas-private-mode'
-    this._syncingPrivateMode = false
-    this._privateModeItem.connect('toggled', (_item, enabled) => {
-      if (!this._syncingPrivateMode) {
-        this._onPrivateModeChanged?.(enabled)
-      }
-    })
-    addMenuIcon(this._privateModeItem, 'security-medium-symbolic')
-    this.menu.addMenuItem(this._privateModeItem)
 
     this._clearHistoryItem = new PopupMenu.PopupMenuItem('Clear History')
     this._clearHistoryItem.name = 'toas-clear-history'
@@ -172,6 +160,7 @@ export class ToasIndicator extends PanelMenu.Button {
 
   render(state) {
     const recording = state === 'recording'
+    this._recording = recording
 
     this._icon.icon_name = recording ? 'media-record-symbolic' : 'audio-input-microphone-symbolic'
 
@@ -188,29 +177,22 @@ export class ToasIndicator extends PanelMenu.Button {
   }
 
   setPrivateMode(enabled) {
-    const active = Boolean(enabled)
-    if (this._privateModeItem.state !== active) {
-      // Programmatic updates must not echo back through onPrivateModeChanged.
-      this._syncingPrivateMode = true
-      try {
-        this._privateModeItem.setToggleState(active)
-      } finally {
-        this._syncingPrivateMode = false
-      }
-    }
+    this._privateMode = Boolean(enabled)
 
-    if (active) {
+    if (this._privateMode) {
       this.add_style_class_name('toas-private')
     } else {
       this.remove_style_class_name('toas-private')
     }
+
+    this._icon.set_accessible_name?.(this._accessibleIconName(this._recording))
   }
 
   _accessibleIconName(recording) {
     if (recording) {
-      return this._privateModeItem.state ? 'Recording private voice input' : 'Recording voice input'
+      return this._privateMode ? 'Recording private voice input' : 'Recording voice input'
     }
-    return this._privateModeItem.state ? 'Voice input, private mode on' : 'Voice input'
+    return this._privateMode ? 'Voice input, private mode on' : 'Voice input'
   }
 
   _refreshHistory() {
@@ -261,7 +243,6 @@ export class ToasIndicator extends PanelMenu.Button {
     this._onCopySession = null
     this._onRetrySession = null
     this._onCanRetrySession = null
-    this._onPrivateModeChanged = null
     super.destroy()
   }
 }

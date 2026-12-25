@@ -54,7 +54,7 @@ test('every stylesheet.css class is referenced by Shell-side code', () => {
   expectEqual(dead.sort().join(','), '', `unused classes: ${dead.join(', ')}`)
 })
 
-test('every prefs.css class is referenced by prefs.js', () => {
+test('every prefs.css class is referenced by Preferences code', () => {
   const css = read(`${rootDir}/prefs.css`)
   const defined = cssClasses(css)
 
@@ -63,10 +63,10 @@ test('every prefs.css class is referenced by prefs.js', () => {
 
   // libadwaita internal CSS nodes styled structurally (row.combo,
   // label.title, .header .body, banner variants): they target widget
-  // internals, so prefs.js cannot reference them by class name.
+  // internals, so Preferences code cannot reference them by class name.
   const libadwaitaNodes = new Set(['body', 'combo', 'error', 'header', 'spin', 'switch', 'title', 'warning'])
 
-  const sources = read(`${rootDir}/prefs.js`)
+  const sources = ['prefs.js', 'ui/prefs/pages.js', 'ui/prefs/widgets.js'].map(f => read(`${rootDir}/${f}`)).join('\n')
   const used = usedClasses(sources)
   const dead = [...defined].filter(c => !used.has(c) && !adwaitaBuiltins.has(c) && !libadwaitaNodes.has(c))
 

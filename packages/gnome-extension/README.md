@@ -68,7 +68,7 @@ and only to providers that support it.
 Voice input text and retained recordings are kept locally for history and retry, bounded
 by your retention settings and removable from the top-bar menu.
 
-For a zero-retention tier, turn on **Private mode** from the top-bar menu. New voice inputs
+For a zero-retention tier, turn on **Private mode** in Preferences (**Recording & Privacy**). New voice inputs
 are transcribed, refined, and inserted as usual, but nothing is written to history and each
 recording is deleted as soon as processing finishes — including recordings from failed
 attempts, which are not retained for retry while Private mode is on.
@@ -96,7 +96,7 @@ from Preferences.
 The optional Refine stage can remove filler, fix punctuation, and repair broken speech
 according to the instructions you configure, without changing the transcription path itself.
 
-If Refine fails, the **On refine failure** setting decides whether `toas` falls back to the
+If Refine fails, the **If refine fails** setting decides whether `toas` falls back to the
 transcription result or fails the voice input.
 
 ### Output that respects your target
@@ -117,7 +117,7 @@ the result stays on the clipboard instead of being inserted into another window.
 | Display server  | Wayland                            |
 | Audio capture   | `pw-record` from PipeWire          |
 | Transcription   | Qwen (recommended), Doubao, MiMo  |
-| Optional Refine | MiMo, OpenAI, or OpenAI-compatible |
+| Optional Refine | Any OpenAI-compatible Chat Completions endpoint |
 
 ## Install
 
@@ -203,17 +203,14 @@ never receive it.
 
 ### Refine
 
-Refine is optional and currently runs as a separate text-processing step after transcription.
+Refine is optional and runs as a separate text-processing step after transcription over any
+OpenAI-compatible Chat Completions endpoint (for example OpenAI, Ollama, OpenRouter,
+DeepSeek, vLLM, or MiMo).
 
-Supported Refine providers are:
+Enable **Refine** in Preferences and configure the **Base URL**, **API key**, **Model**,
+**Reasoning**, and your own **Instructions**.
 
-- MiMo
-- OpenAI
-- OpenAI-compatible endpoints
-
-Configure the provider, model, API key, and your own Refine instructions in Preferences.
-
-The **On refine failure** setting controls what happens when Refine fails:
+The **If refine fails** setting controls what happens when Refine fails:
 
 - **Use transcription** — continue with the transcription result.
 - **Fail voice input** — treat the entire voice input as failed.
@@ -254,7 +251,7 @@ indicator in the center area also shifts the clock by half the indicator width.
 Recording, processing, and insertion failures show the error in the overlay and send a
 desktop notification with a next action.
 
-If Refine fails, behavior follows the configured **On refine failure** policy.
+If Refine fails, behavior follows the configured **If refine fails** policy.
 
 The standard overlay's close button or the experimental overlay's capsule cancels a live voice input.
 
@@ -297,7 +294,7 @@ failed voice inputs also offer retry while their recording is still retained.
 
 Retry reprocesses the stored recording and appends a linked attempt without pasting.
 
-The **Private mode** switch above the list suspends retention for new voice inputs.
+The **Private mode** switch in Preferences (**Recording & Privacy**) suspends retention for new voice inputs.
 Existing history stays visible and `Clear History` keeps working while it is on.
 
 History is stored under:
@@ -375,45 +372,25 @@ Doubao supports Context through the native corpus field and is available for
 transcription only. Its normal silence business code (`20000003`) counts as
 no recognized speech in the Connection Test.
 
-### MiMo transcription and Refine
+### MiMo transcription
 
-MiMo uses the same Chat Completions API for both roles, with independent
-editable model fields and defaults:
+MiMo is supported for audio transcription over its Chat Completions `input_audio` contract,
+with the editable default model `mimo-v2.5-asr` and optional `Language` parameter (`auto`
+by default).
 
-```text
-Transcription: mimo-v2.5-asr
-Refine:        mimo-v2.6-flash
-```
+MiMo defaults to the pay-as-you-go API base URL `https://api.xiaomimimo.com/v1`. If using
+Token Plan, set the **Endpoint** under Transcription's **Advanced** section to
+`https://token-plan-cn.xiaomimimo.com/v1`. Existing saved Endpoint overrides are preserved.
 
-The primary role supplies audio; the Refine role supplies text. The selected
-model ID does not determine the request shape. Choose a compatible model for
-each role, as the service may reject an unsupported ID or modality.
+### OpenAI-compatible Refine
 
-MiMo defaults to the pay-as-you-go API base URL
-`https://api.xiaomimimo.com/v1`. If using Token Plan, set the advanced Endpoint
-to `https://token-plan-cn.xiaomimimo.com/v1` explicitly. Existing saved
-Endpoint overrides are preserved.
+Refine uses one standard OpenAI-compatible Chat Completions contract (`POST <base>/chat/completions`,
+`stream: false`) with a user-configured **Base URL** (`http://` or `https://`), **API key**,
+and **Model**.
 
-The Refine stage supports configurable Instructions and Context. Toas disables thinking by default for MiMo and supported native OpenAI models.
-Generic OpenAI-compatible endpoints keep **Provider default** because their reasoning
-extensions vary; choose **Off** under **Advanced** when the endpoint supports
-`reasoning_effort: "none"`.
-
-### OpenAI and OpenAI-compatible Refine
-
-OpenAI and OpenAI-compatible providers are text-only in `toas` and are used for Refine,
-not transcription.
-
-The official OpenAI provider defaults to:
-
-```text
-gpt-4o-mini
-```
-
-The OpenAI-compatible provider accepts a user-configured service base URL and model ID
-using the Chat Completions wire contract. Its optional **Off** setting uses the OpenAI-style
-`reasoning_effort: "none"` extension; endpoints with a different or unsupported control
-should keep **Provider default**.
+The **Reasoning** setting defaults to **Provider default** (omitting `reasoning_effort` for
+broad compatibility). Choose **Off** to send the standard `reasoning_effort: "none"` parameter
+on models and endpoints that support disabling reasoning.
 
 ### Refine behavior
 
