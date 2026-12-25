@@ -9,9 +9,10 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import { formatDuration, formatRelativeTime, previewText } from '../host/history.js'
 import { resolvePanelPlacement } from './panel-placement.js'
 
-// Pull the capsule through the clock button's 12px outer padding so the two
-// capsules sit flush.
-const CENTER_CLOCK_OFFSET = 12
+// When the indicator is placed immediately beside the clock, pull the capsule
+// through the clock button's 12px outer padding so the two capsules sit flush.
+// Placement order itself comes only from the configured panel index.
+const ADJACENT_CLOCK_OFFSET = 12
 
 // Top-bar indicator: microphone button plus the history menu. Primary click
 // toggles recording, secondary click opens the menu.
@@ -34,7 +35,9 @@ export class ToasIndicator extends PanelMenu.Button {
     this._onRetrySession = onRetrySession
     this._onCanRetrySession = onCanRetrySession
     this._onPrivateModeChanged = onPrivateModeChanged
-    this._rightPanelIndex = null
+    this._panelBox = null
+    this._panelBoxAddedId = 0
+    this._panelBoxRemovedId = 0
 
     // PanelMenu's built-in gesture opens the menu for every click. Route
     // mouse buttons explicitly so the primary action stays one click away.
@@ -108,77 +111,82 @@ export class ToasIndicator extends PanelMenu.Button {
   }
 
   addToPanel(uuid, placement = {}) {
-    const resolved = resolvePanelPlacement(placement.position, placement.clockSide)
-    const initialPosition = resolved.box === 'left' ? -1 : 0
-    Main.panel.addToStatusArea(uuid, this, initialPosition, resolved.box)
+    const resolved = resolvePanelPlacement(placement.position, placement.index)
+    Main.panel.addToStatusArea(uuid, this, resolved.index, resolved.box)
     this._applyPanelPlacement(resolved)
   }
 
   setPanelPlacement(placement = {}) {
-    this._applyPanelPlacement(resolvePanelPlacement(placement.position, placement.clockSide))
+    this._applyPanelPlacement(resolvePanelPlacement(placement.position, placement.index))
   }
 
-  _applyPanelPlacement({ box, clockSide }) {
+  _applyPanelPlacement({ box, index }) {
     if (!this.container) {
       return
     }
 
     const container = this.container
-    container.translation_x = 0
     const parent = container.get_parent()
+    if (parent) {
+      parent.remove_child(container)
+    }
+
     const boxes = {
       left: Main.panel._leftBox,
       center: Main.panel._centerBox,
       right: Main.panel._rightBox
     }
-
-    // Remember the slot in the right status area so moving away and back
-    // keeps the extension's existing order alongside other indicators.
-    if (parent && parent === boxes.right) {
-      const index = parent.get_children().indexOf(container)
-      if (index >= 0) {
-        this._rightPanelIndex = index
-      }
-    }
-    if (parent) {
-      parent.remove_child(container)
-    }
-
     const target = boxes[box] ?? boxes.right
     if (!target) {
       return
     }
 
-    if (box === 'left') {
-      target.add_child(container)
-      return
-    }
-
-    if (box === 'right') {
-      target.insert_child_at_index(container, this._rightPanelIndex ?? 0)
-      return
-    }
-
-    this._placeBesideClock(target, container, clockSide)
+    target.insert_child_at_index(container, index)
+    this._watchPanelBox(target)
+    this._syncClockOffset()
   }
 
-  // Insert the indicator immediately beside the clock. GNOME centers the whole
-  // center box, so the clock shifts by half the indicator width; that is the
-  // expected effect of choosing a clock-side placement.
-  _placeBesideClock(centerBox, container, clockSide) {
-    const clock = Main.panel.statusArea.dateMenu?.container
-    if (!clock || clock.get_parent() !== centerBox) {
-      centerBox.add_child(container)
+  _watchPanelBox(boxActor) {
+    if (this._panelBox === boxActor) {
+      return
+    }
+    this._disconnectPanelBox()
+    this._panelBox = boxActor
+    this._panelBoxAddedId = boxActor.connect('child-added', () => this._syncClockOffset())
+    this._panelBoxRemovedId = boxActor.connect('child-removed', () => this._syncClockOffset())
+  }
+
+  _disconnectPanelBox() {
+    if (this._panelBox) {
+      if (this._panelBoxAddedId) {
+        this._panelBox.disconnect(this._panelBoxAddedId)
+      }
+      if (this._panelBoxRemovedId) {
+        this._panelBox.disconnect(this._panelBoxRemovedId)
+      }
+    }
+    this._panelBox = null
+    this._panelBoxAddedId = 0
+    this._panelBoxRemovedId = 0
+  }
+
+  _syncClockOffset() {
+    const container = this.container
+    if (!container) {
       return
     }
 
-    if (clockSide === 'left') {
-      centerBox.insert_child_below(container, clock)
-    } else {
-      centerBox.insert_child_above(container, clock)
+    container.translation_x = 0
+    const clock = Main.panel.statusArea.dateMenu?.container
+    if (!clock || clock.get_parent() !== container.get_parent()) {
+      return
     }
 
-    container.translation_x = clockSide === 'left' ? CENTER_CLOCK_OFFSET : -CENTER_CLOCK_OFFSET
+    if (container.get_next_sibling() === clock) {
+      container.translation_x = ADJACENT_CLOCK_OFFSET
+    } else if (container.get_previous_sibling() === clock) {
+      container.translation_x = -ADJACENT_CLOCK_OFFSET
+    }
   }
 
   _onButtonPress(event) {
@@ -299,6 +307,7 @@ export class ToasIndicator extends PanelMenu.Button {
   }
 
   destroy() {
+    this._disconnectPanelBox()
     this._onToggle = null
     this._onClearHistory = null
     this._onOpenPreferences = null

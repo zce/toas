@@ -15,10 +15,7 @@ import {
   writeProcessingConfig
 } from './host/config.js'
 import { CUE_STYLES, DEFAULT_START_CUE, DEFAULT_END_CUE } from './host/earcon-synthesis.js'
-import {
-  CLOCK_SIDE_VALUES,
-  PANEL_POSITION_VALUES
-} from './ui/panel-placement.js'
+import { PANEL_POSITION_VALUES } from './ui/panel-placement.js'
 import { inspectSelection, secretKey } from './core/process.js'
 import { providers as providerRegistry } from './core/providers/registry.js'
 
@@ -204,32 +201,34 @@ function buildInputGroup(settings) {
 
   const positionRow = new Adw.ComboRow({
     title: 'Top bar position',
-    subtitle: 'Place the microphone on the left, beside the clock, or on the right.',
+    subtitle: 'Place the microphone in the left, center, or right top-bar area.',
     model: Gtk.StringList.new(['Left', 'Center', 'Right']),
     selected: Math.max(0, PANEL_POSITION_VALUES.indexOf(settings.get_string('panel-position')))
   })
-
-  const clockSideRow = new Adw.ComboRow({
-    title: 'Clock side',
-    subtitle: 'Place the microphone to the left or right of the clock; the clock shifts by half its width.',
-    model: Gtk.StringList.new(['Left of clock', 'Right of clock']),
-    selected: Math.max(0, CLOCK_SIDE_VALUES.indexOf(settings.get_string('clock-side')))
-  })
-  const syncClockSideVisibility = () => {
-    clockSideRow.visible = PANEL_POSITION_VALUES[positionRow.selected] === 'center'
-  }
   positionRow.connect('notify::selected', () => {
     settings.set_string('panel-position', PANEL_POSITION_VALUES[positionRow.selected] ?? 'right')
-    syncClockSideVisibility()
   })
-  clockSideRow.connect('notify::selected', () => {
-    settings.set_string('clock-side', CLOCK_SIDE_VALUES[clockSideRow.selected] ?? 'right')
+
+  const indexRow = new Adw.SpinRow({
+    title: 'Panel index',
+    subtitle: 'Zero-based slot in the selected area; -1 appends to the end.',
+    adjustment: new Gtk.Adjustment({
+      lower: -1,
+      upper: 99,
+      step_increment: 1,
+      page_increment: 1,
+      value: settings.get_int('panel-index')
+    }),
+    digits: 0,
+    numeric: true
   })
-  syncClockSideVisibility()
+  indexRow.connect('notify::value', () => {
+    settings.set_int('panel-index', Math.round(indexRow.value))
+  })
 
   group.add(shortcutRow)
   group.add(positionRow)
-  group.add(clockSideRow)
+  group.add(indexRow)
   group.add(autoInsert)
   group.add(restoreClipboard)
   group.add(soundRow('start', 'Start sound', 'Play a cue when recording starts; None skips it.'))

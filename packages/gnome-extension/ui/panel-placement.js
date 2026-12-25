@@ -1,21 +1,15 @@
 export const PANEL_POSITION_VALUES = ['left', 'center', 'right']
-export const CLOCK_SIDE_VALUES = ['left', 'right']
 export const DEFAULT_PANEL_POSITION = 'right'
-export const DEFAULT_CLOCK_SIDE = 'right'
+export const DEFAULT_PANEL_INDEX = 0
 
-// Resolves persisted values into a concrete panel target. Unknown values fall
-// back to the defaults so stale or hand-edited settings cannot break placement.
-export function resolvePanelPlacement(position, clockSide) {
-  const normalizedPosition = PANEL_POSITION_VALUES.includes(position)
-    ? position
-    : DEFAULT_PANEL_POSITION
+// Resolves persisted values into a panel target and its raw insertion index.
+// Unknown position values fall back to the default; negative indices mean
+// "append", matching Clutter's insert_child_at_index semantics.
+export function resolvePanelPlacement(position, index) {
+  const box = PANEL_POSITION_VALUES.includes(position) ? position : DEFAULT_PANEL_POSITION
+  const normalizedIndex = Number.isInteger(index)
+    ? (index < 0 ? -1 : index)
+    : DEFAULT_PANEL_INDEX
 
-  if (normalizedPosition !== 'center') {
-    return { box: normalizedPosition, clockSide: null }
-  }
-
-  return {
-    box: 'center',
-    clockSide: CLOCK_SIDE_VALUES.includes(clockSide) ? clockSide : DEFAULT_CLOCK_SIDE
-  }
+  return { box, index: normalizedIndex }
 }

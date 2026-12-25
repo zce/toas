@@ -242,8 +242,12 @@ To change the shortcut, click the shortcut button in Preferences. Escape cancels
 Backspace disables it.
 
 Preferences also controls where the microphone indicator lives in the top bar:
-**Left**, **Center** (to the left or right of the clock; this shifts the clock by half the
-indicator width), or **Right** (the default status area).
+**Left**, **Center**, or **Right** (the default status area). **Panel index** selects the
+zero-based insertion slot within that area; `-1` appends to the end. For example, with only
+the clock in the center area, index `0` places the indicator to its left and `1` to its
+right. Because other extensions share the same area, the index is a raw insertion slot
+rather than a guarantee relative to another item. Placing the indicator in the center area
+also shifts the clock by half the indicator width.
 
 ## Failure Handling
 
