@@ -5,6 +5,7 @@ import GLib from 'gi://GLib'
 import System from 'system'
 
 const SHELL_ONLY = new Set(['host/input.js', 'host/output.js', 'ui/dialog.js', 'ui/indicator.js', 'ui/matrix-overlay.js'])
+const PREFS_ONLY = new Set(['ui/prefs/pages.js', 'ui/prefs/widgets.js'])
 
 function listModules(directory, prefix = '') {
   const result = []
@@ -43,6 +44,8 @@ for (const { relative, path } of modules) {
 
     if (SHELL_ONLY.has(relative) && environmentOnly) {
       print(`ok (shell-only, parsed) - ${relative}`)
+    } else if (PREFS_ONLY.has(relative) && message.includes('Typelib')) {
+      print(`ok (prefs-only, parsed) - ${relative}`)
     } else {
       failed++
       print(`FAIL - ${relative}: ${message}`)
