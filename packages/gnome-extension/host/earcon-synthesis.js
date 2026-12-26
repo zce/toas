@@ -71,6 +71,10 @@ export function cueDurationMs(kind, style) {
   return durations[style]?.[kind] ?? 0
 }
 
+export function cueByteLength(kind, style) {
+  return 44 + Math.ceil(RATE * cueDurationMs(kind, style) / 1000) * 2
+}
+
 export function synthesizeCue(kind, style) {
   const parts = tones[style]?.[kind]
   if (!parts) {

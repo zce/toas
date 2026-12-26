@@ -9,21 +9,11 @@ import Gtk from 'gi://Gtk'
 import { activeEnvVar } from '../../host/config.js'
 
 const BARE_MODIFIERS = new Set([
-  Gdk.KEY_Shift_L,
-  Gdk.KEY_Shift_R,
-  Gdk.KEY_Control_L,
-  Gdk.KEY_Control_R,
-  Gdk.KEY_Alt_L,
-  Gdk.KEY_Alt_R,
-  Gdk.KEY_Super_L,
-  Gdk.KEY_Super_R,
-  Gdk.KEY_Meta_L,
-  Gdk.KEY_Meta_R
+  Gdk.KEY_Shift_L, Gdk.KEY_Shift_R, Gdk.KEY_Control_L, Gdk.KEY_Control_R,
+  Gdk.KEY_Alt_L, Gdk.KEY_Alt_R, Gdk.KEY_Super_L, Gdk.KEY_Super_R,
+  Gdk.KEY_Meta_L, Gdk.KEY_Meta_R
 ])
 
-// Captures a shortcut live: bare modifiers prompt for another key, Escape
-// cancels, Backspace disables, and a valid combo commits after a short
-// debounce so fast keypresses replace each other.
 export function buildShortcutRow(settings, { title, subtitle }) {
   const label = new Adw.ShortcutLabel({ disabled_text: 'Disabled' })
   const button = new Gtk.Button({ valign: Gtk.Align.CENTER, child: label })
@@ -38,12 +28,10 @@ export function buildShortcutRow(settings, { title, subtitle }) {
     label.disabled_text = text
   }
 
-  let editing = false
   let controller = null
   let debounceId = 0
 
   const stopEditing = () => {
-    editing = false
     if (controller) {
       button.remove_controller(controller)
       controller = null
@@ -56,12 +44,10 @@ export function buildShortcutRow(settings, { title, subtitle }) {
   }
 
   button.connect('clicked', () => {
-    if (editing) {
+    if (controller) {
       stopEditing()
       return
     }
-
-    editing = true
     showPrompt('Press shortcut…')
     controller = new Gtk.EventControllerKey()
     button.add_controller(controller)
@@ -73,18 +59,15 @@ export function buildShortcutRow(settings, { title, subtitle }) {
       }
 
       mask &= Gtk.accelerator_get_default_mod_mask()
-      if (mask === 0) {
-        if (keyval === Gdk.KEY_Escape) {
-          stopEditing()
-          return Gdk.EVENT_STOP
-        }
-        if (keyval === Gdk.KEY_BackSpace) {
-          settings.set_strv('push-to-talk', [])
-          stopEditing()
-          return Gdk.EVENT_STOP
-        }
+      if (mask === 0 && keyval === Gdk.KEY_Escape) {
+        stopEditing()
+        return Gdk.EVENT_STOP
       }
-
+      if (mask === 0 && keyval === Gdk.KEY_BackSpace) {
+        settings.set_strv('push-to-talk', [])
+        stopEditing()
+        return Gdk.EVENT_STOP
+      }
       if (BARE_MODIFIERS.has(keyval)) {
         showPrompt('Add a key…')
         return Gdk.EVENT_STOP
@@ -109,7 +92,6 @@ export function buildShortcutRow(settings, { title, subtitle }) {
   })
 
   showShortcut()
-
   const row = new Adw.ActionRow({ title, subtitle, use_markup: false })
   row.add_suffix(button)
   row.activatable_widget = button
@@ -117,25 +99,21 @@ export function buildShortcutRow(settings, { title, subtitle }) {
 }
 
 export function buildComboRow({ title, subtitle = '', options, selectedValue, onSelected }) {
-  const index = Math.max(0, options.findIndex(option => option.value === selectedValue))
   const row = new Adw.ComboRow({
     title,
     subtitle,
     model: Gtk.StringList.new(options.map(option => option.label)),
-    selected: index,
+    selected: Math.max(0, options.findIndex(option => option.value === selectedValue)),
     use_markup: false
   })
   row.connect('notify::selected', () => {
     const option = options[row.selected]
-    if (option) {
-      onSelected(option.value)
-    }
+    if (option) onSelected(option.value)
   })
   return row
 }
 
 export function buildSpinRow(settings, { key, title, subtitle = '', lower, upper, step = 1, page = 10, signed = false }) {
-  const initial = signed ? settings.get_int(key) : settings.get_uint(key)
   const row = new Adw.SpinRow({
     title,
     subtitle,
@@ -144,7 +122,7 @@ export function buildSpinRow(settings, { key, title, subtitle = '', lower, upper
       upper,
       step_increment: step,
       page_increment: page,
-      value: initial
+      value: signed ? settings.get_int(key) : settings.get_uint(key)
     }),
     digits: 0,
     numeric: true,
@@ -152,17 +130,12 @@ export function buildSpinRow(settings, { key, title, subtitle = '', lower, upper
   })
   row.connect('notify::value', () => {
     const value = Math.round(row.value)
-    if (signed) {
-      settings.set_int(key, value)
-    } else {
-      settings.set_uint(key, value)
-    }
+    if (signed) settings.set_int(key, value)
+    else settings.set_uint(key, value)
   })
   return row
 }
 
-// Entry or PasswordEntry row with an optional environment-variable indicator
-// suffix that lights up when the stored value is empty and an env var applies.
 export function buildEnvAwareEntryRow({ title, text = '', secret = false, envNames = [], onChanged }) {
   const row = secret
     ? new Adw.PasswordEntryRow({ title, use_markup: false })
@@ -171,30 +144,25 @@ export function buildEnvAwareEntryRow({ title, text = '', secret = false, envNam
   const envIcon = new Gtk.Image({ icon_name: 'emblem-ok-symbolic' })
   row.add_suffix(envIcon)
 
-  const updateEnvIndicator = () => {
+  const syncEnv = () => {
     const match = !row.get_text().trim() ? activeEnvVar(envNames) : null
     envIcon.visible = Boolean(match)
     envIcon.tooltip_text = match ? `Using ${match.name}` : ''
   }
 
   row.text = String(text ?? '')
-  updateEnvIndicator()
+  syncEnv()
   row.connect('changed', () => {
-    updateEnvIndicator()
+    syncEnv()
     onChanged(row.get_text())
   })
-
-  return { row, refreshEnv: updateEnvIndicator }
+  return { row }
 }
 
-// A multiline TextView laid out directly on the row surface, with an optional
-// caption and placeholder overlay.
 export function buildTextAreaRow({ title = null, text = '', placeholder = '', minHeight = 96, maxHeight = 220, onChanged = null, bindSettings = null }) {
   const row = new Adw.PreferencesRow({ activatable: false, selectable: false })
   row.add_css_class('toas-multiline-row')
-  if (!title) {
-    row.add_css_class('toas-multiline-standalone')
-  }
+  if (!title) row.add_css_class('toas-multiline-standalone')
 
   const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL })
   row.set_child(box)
@@ -206,24 +174,18 @@ export function buildTextAreaRow({ title = null, text = '', placeholder = '', mi
   }
 
   const buffer = new Gtk.TextBuffer()
-  const view = new Gtk.TextView({
-    buffer,
-    wrap_mode: Gtk.WrapMode.WORD_CHAR,
-    accepts_tab: false,
-    hexpand: true
-  })
   const scroller = new Gtk.ScrolledWindow({
     hscrollbar_policy: Gtk.PolicyType.NEVER,
     vscrollbar_policy: Gtk.PolicyType.AUTOMATIC,
     min_content_height: minHeight,
     max_content_height: maxHeight,
     propagate_natural_height: true,
-    child: view
+    child: new Gtk.TextView({ buffer, wrap_mode: Gtk.WrapMode.WORD_CHAR, accepts_tab: false, hexpand: true })
   })
 
   let syncPlaceholder = null
   if (placeholder) {
-    const placeholderLabel = new Gtk.Label({
+    const label = new Gtk.Label({
       label: placeholder,
       xalign: 0,
       wrap: true,
@@ -231,14 +193,11 @@ export function buildTextAreaRow({ title = null, text = '', placeholder = '', mi
       valign: Gtk.Align.START,
       can_target: false
     })
-    placeholderLabel.add_css_class('dimmed')
-    placeholderLabel.add_css_class('toas-multiline-placeholder')
-
+    label.add_css_class('dimmed')
+    label.add_css_class('toas-multiline-placeholder')
     const overlay = new Gtk.Overlay({ child: scroller })
-    overlay.add_overlay(placeholderLabel)
-    syncPlaceholder = () => {
-      placeholderLabel.visible = buffer.text.length === 0
-    }
+    overlay.add_overlay(label)
+    syncPlaceholder = () => { label.visible = buffer.text.length === 0 }
     buffer.connect('changed', syncPlaceholder)
     box.append(overlay)
   } else {
@@ -250,12 +209,9 @@ export function buildTextAreaRow({ title = null, text = '', placeholder = '', mi
     bindSettings.settings.bind(bindSettings.key, buffer, 'text', Gio.SettingsBindFlags.DEFAULT)
   } else {
     buffer.set_text(text, -1)
-    if (onChanged) {
-      buffer.connect('changed', () => onChanged(buffer.text))
-    }
+    if (onChanged) buffer.connect('changed', () => onChanged(buffer.text))
   }
   syncPlaceholder?.()
-
   return row
 }
 
@@ -268,36 +224,28 @@ export function buildConnectionTestRow({ title = 'Connection', runTest }) {
   let busy = false
   let generation = 0
 
-  const reset = () => {
-    generation++
-    if (!busy) {
-      row.subtitle = ''
-    }
-  }
-
   button.connect('clicked', async () => {
-    if (busy) {
-      return
-    }
+    if (busy) return
     const runId = ++generation
     busy = true
     button.sensitive = false
     row.subtitle = 'Testing…'
-
     try {
       await runTest()
-      if (runId === generation) {
-        row.subtitle = 'Connected'
-      }
+      if (runId === generation) row.subtitle = 'Connected'
     } catch (error) {
-      if (runId === generation) {
-        row.subtitle = error?.message ?? 'Could not reach the service'
-      }
+      if (runId === generation) row.subtitle = error?.message ?? 'Could not reach the service'
     } finally {
       busy = false
       button.sensitive = true
     }
   })
 
-  return { row, reset }
+  return {
+    row,
+    reset: () => {
+      generation++
+      if (!busy) row.subtitle = ''
+    }
+  }
 }

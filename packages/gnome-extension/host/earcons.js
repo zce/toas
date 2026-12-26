@@ -5,6 +5,7 @@ import {
   CUE_STYLES,
   DEFAULT_START_CUE,
   DEFAULT_END_CUE,
+  cueByteLength,
   cueDurationMs,
   synthesizeCue
 } from './earcon-synthesis.js'
@@ -23,23 +24,15 @@ export class EarconPlayer {
     this._files = new Map()
     this._playing = null
 
-    const directory = Gio.File.new_for_path(GLib.build_filenamev([
-      GLib.get_user_cache_dir(), 'toas', 'sounds'
-    ]))
-
-    try {
-      directory.make_directory_with_parents(null)
-    } catch (error) {
-      if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
-        throw error
-      }
-    }
+    const directory = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_cache_dir(), 'toas', 'sounds']))
+    GLib.mkdir_with_parents(directory.get_path(), 0o700)
 
     for (const style of CUE_STYLES) {
       for (const kind of ['start', 'end']) {
         const file = directory.get_child(`${kind}-${style}.wav`)
-        file.replace_contents(synthesizeCue(kind, style), null, false,
-          Gio.FileCreateFlags.PRIVATE, null)
+        if (!hasExpectedSize(file, cueByteLength(kind, style))) {
+          file.replace_contents(synthesizeCue(kind, style), null, false, Gio.FileCreateFlags.PRIVATE, null)
+        }
         this._files.set(`${kind}-${style}`, file)
       }
     }
@@ -76,5 +69,13 @@ export class EarconPlayer {
     this.cancel()
     this._settings = null
     this._files.clear()
+  }
+}
+
+function hasExpectedSize(file, expectedBytes) {
+  try {
+    return file.query_info(Gio.FILE_ATTRIBUTE_STANDARD_SIZE, Gio.FileQueryInfoFlags.NONE, null).get_size() === expectedBytes
+  } catch {
+    return false
   }
 }

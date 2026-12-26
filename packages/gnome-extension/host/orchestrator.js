@@ -12,20 +12,15 @@ import { AttemptSignal } from './transport.js'
 
 // Drives one voice input through record -> process -> deliver. Each run owns
 // its recorder and recording until History (or deletion in private mode)
-// takes them over; every asynchronous step re-checks that the run is still
-// the live one before touching state.
+// takes ownership; async steps re-check that the run is still current.
 export class ToasOrchestrator {
-  constructor({
-    settings,
-    history,
-    core,
-    output,
-    overlay,
-    notifier,
-    recorderFactory = null,
-    onStateChanged = null,
-    cues = null
-  }) {
+  constructor({ settings, history, core, output, overlay, notifier, recorderFactory = null, onStateChanged = null, cues = null }) {
+    const required = { history, core, output, overlay, notifier }
+    const missing = Object.entries(required).filter(([, v]) => !v).map(([k]) => k)
+    if (missing.length > 0) {
+      throw new Error(`ToasOrchestrator requires collaborators: ${missing.join(', ')}`)
+    }
+
     this._settings = settings
     this._history = history
     this._core = core
@@ -34,20 +29,6 @@ export class ToasOrchestrator {
     this._notifier = notifier
     this._onStateChanged = onStateChanged
     this._cues = cues
-
-    const missing = [
-      ['history', history],
-      ['core', core],
-      ['output', output],
-      ['overlay', overlay],
-      ['notifier', notifier]
-    ]
-      .filter(([, value]) => !value)
-      .map(([name]) => name)
-    if (missing.length > 0) {
-      throw new Error(`ToasOrchestrator requires collaborators: ${missing.join(', ')}`)
-    }
-
     this._recorderFactory = recorderFactory ?? (options => new AudioRecorder(options))
     this._state = 'idle'
     this._run = null
@@ -55,20 +36,14 @@ export class ToasOrchestrator {
   }
 
   toggle() {
-    if (this._state === 'idle') {
-      this.begin()
-    } else if (this._state === 'recording') {
-      this.end()
-    }
+    if (this._state === 'idle') this.begin()
+    else if (this._state === 'recording') this.end()
   }
 
   begin() {
-    if (this._state !== 'idle') {
-      return
-    }
+    if (this._state !== 'idle') return
 
-    // Private mode is snapshotted at begin; flipping the switch mid-run
-    // cannot change what this run retains.
+    // Private mode is snapshotted at start so flipping it mid-run does not alter retention.
     const run = {
       time: new Date().toISOString(),
       private: Boolean(this._settings?.get_boolean?.('private-mode')),
@@ -83,14 +58,11 @@ export class ToasOrchestrator {
     this._overlay.setMonitor(this._output.getFocusedMonitorIndex())
     this._overlay.setPrivate(run.private)
     const captureInitiallyMuted = Boolean(this._cues)
-    // Construct the recorder before the UI and sound are activated. If this
-    // fails, no start cue or visible recording state is left behind.
+
     run.recorder = this._recorderFactory({
       recordingsDirectory: this._history.recordingsDirectory,
       onLevel: level => {
-        if (this._run === run && this._state === 'recording') {
-          this._overlay.setLevel(level)
-        }
+        if (this._run === run && this._state === 'recording') this._overlay.setLevel(level)
       },
       onError: error => this._failLive(run, 'recording', error),
       sampleRate: resolveSampleRate(this._settings ?? {}),
@@ -102,12 +74,8 @@ export class ToasOrchestrator {
     this._overlay.resetLevels()
     this._transition('recording')
 
-    // Start cue and visual entry share the same turn. Discard microphone PCM
-    // until the cue and hardware buffer allowance have elapsed.
     const gateMs = this._cues?.play('start') ?? 0
-    if (!gateMs && captureInitiallyMuted) {
-      run.recorder.unmute()
-    }
+    if (!gateMs && captureInitiallyMuted) run.recorder.unmute()
 
     run.recorder.start().catch(error => this._failLive(run, 'recording', error))
 
@@ -126,23 +94,13 @@ export class ToasOrchestrator {
   }
 
   async end() {
-    if (this._state !== 'recording') {
-      return
-    }
+    if (this._state !== 'recording') return
 
     const run = this._run
     this._state = 'transcribing'
     this._clearCaptureGate(run)
-    if (!run.captureEnabled) {
-      this._cues?.cancel()
-    }
-
-    // Show Processing immediately. The recorder still needs to drain
-    // already captured PCM, so do not play the end cue until it has
-    // completely stopped; otherwise the cue can enter the tail of the WAV.
-    if (run.captureEnabled) {
-      this._transition('transcribing')
-    }
+    if (!run.captureEnabled) this._cues?.cancel()
+    else this._transition('transcribing')
 
     let outcome
     try {
@@ -151,16 +109,13 @@ export class ToasOrchestrator {
       this._failLive(run, 'recording', error)
       return
     }
-    if (this._run !== run) {
-      return
-    }
+    if (this._run !== run) return
 
     if (outcome.kind === RecorderOutcomeKind.SHORT_TAP || outcome.kind === RecorderOutcomeKind.CANCELLED) {
       this._finishRun(run)
       this._transition('idle')
       return
     }
-
     if (outcome.kind === RecorderOutcomeKind.CAPTURE_FAILURE) {
       this._failLive(run, 'recording', outcome.error ?? new Error('Recording failed'))
       return
@@ -168,21 +123,15 @@ export class ToasOrchestrator {
 
     run.recording = outcome.recording
     run.ownsRecording = true
+    if (!run.captureEnabled) this._transition('transcribing')
 
-    if (!run.captureEnabled) {
-      this._transition('transcribing')
-    }
-
-    // Only a valid completed capture earns the stop cue. Short taps,
-    // cancellations and capture failures are all silent.
+    // Stop cue plays only for a valid completed capture.
     this._cues?.play('end')
-
     if (outcome.kind === RecorderOutcomeKind.SIZE_LIMIT) {
       this._notifier.notify('Recording limit reached', 'The recording hit its cap, so it was cut off and is being processed.')
     }
 
-    // The window focused when recording stops owns this delivery. Capture it
-    // before config/audio loading or provider I/O can yield to another window.
+    // Pin the target window before async processing can yield focus.
     this._output.captureFocusedWindow()
     await this._processLive(run)
   }
@@ -197,9 +146,7 @@ export class ToasOrchestrator {
       }
       return
     }
-    if (this._run !== run) {
-      return
-    }
+    if (this._run !== run) return
 
     run.result = result
     this._persistLive(run, 'ok')
@@ -211,14 +158,10 @@ export class ToasOrchestrator {
     try {
       delivery = await this._output.write(result.text)
     } catch (error) {
-      if (this._run === run) {
-        this._failDelivery(run, error)
-      }
+      if (this._run === run) this._failDelivery(run, error)
       return
     }
-    if (this._run !== run) {
-      return
-    }
+    if (this._run !== run) return
 
     this._finishRun(run)
 
@@ -227,7 +170,6 @@ export class ToasOrchestrator {
     } else if (delivery?.reason === 'paste-unavailable') {
       this._notifier.notify('Copied to clipboard', 'Automatic paste could not be confirmed. Paste manually if needed.')
     }
-
     if (result.warning?.type === 'refine-failed') {
       this._notifier.notify(
         delivery?.mode === 'copied' ? 'Copied the transcription' : 'Inserted the transcription',
@@ -238,18 +180,12 @@ export class ToasOrchestrator {
     this._transition('idle')
   }
 
-  // Retry borrows retained audio, processes it with the current config, and
-  // appends another attempt. It never records, owns/deletes source audio, or
-  // delivers text to another app.
+  // Retry borrows retained audio, processes it with current config, and
+  // appends a linked attempt without recording, deleting audio, or pasting.
   async retry(originalEntry) {
-    if (this._state !== 'idle') {
-      return null
-    }
-
+    if (this._state !== 'idle') return null
     const audio = this._history.resolveAudio(originalEntry)
-    if (!audio.available || !audio.path) {
-      return null
-    }
+    if (!audio.available || !audio.path) return null
 
     const run = {
       time: new Date().toISOString(),
@@ -272,19 +208,13 @@ export class ToasOrchestrator {
 
     try {
       run.result = await this._process(run.recording, run)
-      if (this._run !== run) {
-        return null
-      }
-
+      if (this._run !== run) return null
       const attempt = this._appendRetryAttempt(originalEntry, run)
       this._finishRun(run)
       this._transition('idle')
       return attempt
     } catch (error) {
-      if (this._run !== run) {
-        return null
-      }
-      return this._failRetry(run, originalEntry, error)
+      return this._run === run ? this._failRetry(run, originalEntry, error) : null
     }
   }
 
@@ -293,23 +223,17 @@ export class ToasOrchestrator {
     this._abortSignal = signal
     try {
       return await this._core.run(recording, signal, stage => {
-        if (stage !== 'refine' || signal.aborted || this._run !== run) {
-          return
+        if (stage === 'refine' && !signal.aborted && this._run === run) {
+          this._transition('refining')
         }
-        this._transition('refining')
       })
     } finally {
-      if (this._abortSignal === signal) {
-        this._abortSignal = null
-      }
+      if (this._abortSignal === signal) this._abortSignal = null
     }
   }
 
   cancel() {
-    if (this._state === 'idle') {
-      return
-    }
-
+    if (this._state === 'idle') return
     this._cues?.cancel()
     const run = this._run
     this._abortSignal?.abort()
@@ -320,22 +244,12 @@ export class ToasOrchestrator {
   }
 
   clearHistory() {
-    if (this._state !== 'idle') {
-      return null
-    }
-    return this._history.clear()
+    return this._state === 'idle' ? this._history.clear() : null
   }
 
   _failLive(run, stage, error) {
-    if (this._run !== run) {
-      return
-    }
-
-    // If capture itself failed, stop the start/stop cue immediately. A
-    // failure must not keep sounding like a successful recording boundary.
-    if (stage === 'recording') {
-      this._cues?.cancel()
-    }
+    if (this._run !== run) return
+    if (stage === 'recording') this._cues?.cancel()
 
     const failure = failureFrom(error, stage)
     const presentation = presentFailure(failure, stage)
@@ -346,12 +260,10 @@ export class ToasOrchestrator {
     }
 
     console.error(`[toas] ${error?.stack ?? error}`)
-    if (run.recording) {
-      this._persistLive(run, 'error', failure)
-    }
+    if (run.recording) this._persistLive(run, 'error', failure)
 
     this._finishRun(run)
-    this._presentError(presentation)
+    this._presentError(presentation.summary)
     this._notifier.notify(presentation.summary, presentation.guidance)
   }
 
@@ -367,27 +279,20 @@ export class ToasOrchestrator {
     console.error(`[toas] ${error?.stack ?? error}`)
     const attempt = this._appendRetryAttempt(originalEntry, run, failure)
     this._finishRun(run)
-    this._presentError(presentation)
+    this._presentError(presentation.summary)
     return attempt
   }
 
   _failDelivery(run, error) {
     console.error(`[toas] ${error?.stack ?? error}`)
-    // Processing was already persisted; a delivery failure is not a second
-    // processing failure and must not append another history row.
     this._finishRun(run)
     const summary = 'Text delivery failed'
-    this._state = 'idle'
-    this._overlay.render('error', summary)
-    this._onStateChanged?.('error', summary)
+    this._presentError(summary)
     this._notifier.notify(summary, 'The voice input was processed, but the text could not be delivered.')
   }
 
   _persistLive(run, status, error = null) {
-    if (!run.recording || !run.ownsRecording) {
-      return false
-    }
-
+    if (!run.recording || !run.ownsRecording) return false
     if (run.private) {
       this._history.discardRecording(run.recording)
       run.ownsRecording = false
@@ -396,8 +301,6 @@ export class ToasOrchestrator {
 
     try {
       this._history.append(this._historyEntry(run, status, error))
-      // A successful append transfers ownership to History, which retains or
-      // deletes the WAV according to the recording limit.
       run.ownsRecording = false
       return true
     } catch (historyError) {
@@ -409,12 +312,9 @@ export class ToasOrchestrator {
   }
 
   _appendRetryAttempt(originalEntry, run, error = null) {
-    const entry = this._historyEntry(run, error ? 'error' : 'ok', error)
     try {
-      const attempt = this._history.appendAttempt(originalEntry, entry)
-      if (!attempt) {
-        console.warn('[toas] Retry attempt dropped: original voice input is gone')
-      }
+      const attempt = this._history.appendAttempt(originalEntry, this._historyEntry(run, error ? 'error' : 'ok', error))
+      if (!attempt) console.warn('[toas] Retry attempt dropped: original voice input is gone')
       return attempt
     } catch (historyError) {
       console.error(`[toas] Could not save retry attempt: ${historyError.message}`)
@@ -427,11 +327,7 @@ export class ToasOrchestrator {
     const trace = result.trace ?? error?.trace ?? []
     const transcribeTrace = trace.find(item => item.role === 'primary' || item.role === 'transcribe')
     const refineTrace = trace.find(item => item.role === 'refine')
-    const entry = {
-      id: GLib.uuid_string_random(),
-      time: run.time,
-      status
-    }
+    const entry = { id: GLib.uuid_string_random(), time: run.time, status }
 
     if (run.ownsRecording && run.recording) {
       entry.audio = {
@@ -440,29 +336,22 @@ export class ToasOrchestrator {
         sampleRate: run.recording.sampleRate ?? DEFAULT_SAMPLE_RATE
       }
     }
-    if (typeof result.text === 'string' && result.text) {
-      entry.text = result.text
-    }
+    if (typeof result.text === 'string' && result.text) entry.text = result.text
 
     if (transcribeTrace) {
       entry.transcribe = historyStep(transcribeTrace)
-      if (!entry.transcribe.text && !refineTrace && entry.text) {
-        entry.transcribe.text = entry.text
-      }
+      if (!entry.transcribe.text && !refineTrace && entry.text) entry.transcribe.text = entry.text
     } else if (error) {
       entry.transcribe = { error: historyError(error) }
     }
-
-    if (refineTrace) {
-      entry.refine = historyStep(refineTrace)
-    }
+    if (refineTrace) entry.refine = historyStep(refineTrace)
     return entry
   }
 
-  _presentError(presentation) {
+  _presentError(summary) {
     this._state = 'idle'
-    this._overlay.render('error', presentation.summary)
-    this._onStateChanged?.('error', presentation.summary)
+    this._overlay.render('error', summary)
+    this._onStateChanged?.('error', summary)
   }
 
   _transition(state, message = '') {
@@ -479,25 +368,14 @@ export class ToasOrchestrator {
   }
 
   _finishRun(run) {
-    if (!run) {
-      return
-    }
+    if (!run) return
     this._clearCaptureGate(run)
-
-    // Best effort: extension disable or cancellation may race a dead process.
-    try {
-      run.recorder?.destroy()
-    } catch {
-      // Recorder teardown failure is not caller-recoverable.
-    }
-
+    try { run.recorder?.destroy() } catch { /* recorder may already be gone */ }
     if (run.ownsRecording && run.recording) {
       this._history.discardRecording(run.recording)
       run.ownsRecording = false
     }
-    if (this._run === run) {
-      this._run = null
-    }
+    if (this._run === run) this._run = null
   }
 
   destroy() {
@@ -507,15 +385,7 @@ export class ToasOrchestrator {
     this._output?.cancel()
     this._run?.recorder?.cancel()
     this._finishRun(this._run)
-
-    this._core = null
-    this._output = null
-    this._history = null
-    this._overlay = null
-    this._notifier = null
-    this._cues = null
-    this._settings = null
-    this._abortSignal = null
+    this._core = this._output = this._history = this._overlay = this._notifier = this._cues = this._settings = this._abortSignal = null
     this._state = 'idle'
   }
 }
@@ -529,8 +399,6 @@ function failureFrom(error, stage) {
   }
 }
 
-// Persisted per-stage details: text, provider/model, latency, usage, and
-// ids — never raw HTTP bodies or credentials.
 function historyStep(trace) {
   const step = {}
   if (trace.provider) step.provider = trace.provider
@@ -541,17 +409,11 @@ function historyStep(trace) {
   if (trace.requestId) step.requestId = trace.requestId
   if (trace.responseId) step.responseId = trace.responseId
   if (trace.status === 'error' || trace.error) {
-    step.error = historyError({
-      category: trace.errorCategory,
-      message: trace.error ?? 'Processing failed'
-    })
+    step.error = historyError({ category: trace.errorCategory, message: trace.error ?? 'Processing failed' })
   }
   return step
 }
 
 function historyError(error) {
-  return {
-    ...(error?.category ? { code: error.category } : {}),
-    message: error?.message ?? String(error)
-  }
+  return { ...(error?.category ? { code: error.category } : {}), message: error?.message ?? String(error) }
 }
