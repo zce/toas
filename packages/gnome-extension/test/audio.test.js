@@ -1,8 +1,16 @@
-// AudioRecorder sizing and PCM lifecycle checks. Capture is never started.
+// AudioRecorder sizing, settings resolution, WAV header, and PCM lifecycle checks.
 import Gio from 'gi://Gio'
 import GLib from 'gi://GLib'
 
-import { AUDIO_QUALITY_PRESETS, AudioRecorder, recordingIdForNow } from '../host/audio.js'
+import {
+  AUDIO_QUALITY_PRESETS,
+  AudioRecorder,
+  DEFAULT_MINIMUM_RECORDING_DURATION_MS,
+  DEFAULT_SAMPLE_RATE,
+  recordingIdForNow,
+  resolveMinimumRecordingDuration,
+  resolveSampleRate
+} from '../host/audio.js'
 import { wavHeader } from '../host/wav.js'
 import { expectEqual, run, test } from './harness.js'
 
@@ -10,25 +18,32 @@ function recorder(options = {}) {
   return new AudioRecorder({ recordingsDirectory: '/tmp/x', ...options })
 }
 
-test('recorder defaults to standard capture and 600 ms cutoff', () => {
-  const value = recorder()
-  expectEqual(value._sampleRate, 16000)
-  expectEqual(value._chunkBytes, 3200)
-  expectEqual(value._bytesPerMs, 32)
-  expectEqual(value._minimumDurationMs, 600)
-  expectEqual(value._minimumBytes, 19200)
+test('resolveSampleRate and resolveMinimumRecordingDuration fall back safely', () => {
+  for (const [preset, { sampleRate }] of Object.entries(AUDIO_QUALITY_PRESETS)) {
+    expectEqual(resolveSampleRate({ get_string: () => preset }), sampleRate)
+  }
+  expectEqual(resolveSampleRate({ get_string: () => 'unknown' }), DEFAULT_SAMPLE_RATE)
+  expectEqual(resolveSampleRate({}), DEFAULT_SAMPLE_RATE)
+
+  expectEqual(resolveMinimumRecordingDuration({ get_uint: () => 900 }), 900)
+  expectEqual(resolveMinimumRecordingDuration({ get_uint: () => 0 }), DEFAULT_MINIMUM_RECORDING_DURATION_MS)
+  expectEqual(resolveMinimumRecordingDuration({ get_uint: () => Number.NaN }), DEFAULT_MINIMUM_RECORDING_DURATION_MS)
+  expectEqual(resolveMinimumRecordingDuration({}), DEFAULT_MINIMUM_RECORDING_DURATION_MS)
 })
 
-test('48 kHz capture keeps the cutoff expressed as time', () => {
-  const value = recorder({ sampleRate: 48000 })
-  expectEqual(value._sampleRate, 48000)
-  expectEqual(value._chunkBytes, 9600)
-  expectEqual(value._bytesPerMs, 96)
-  expectEqual(value._minimumDurationMs, 600)
-  expectEqual(value._minimumBytes, 57600)
-})
+test('recorder defaults and rate scaling preserve time-based cutoff', () => {
+  const standard = recorder()
+  expectEqual(standard._sampleRate, 16000)
+  expectEqual(standard._chunkBytes, 3200)
+  expectEqual(standard._bytesPerMs, 32)
+  expectEqual(standard._minimumDurationMs, 600)
+  expectEqual(standard._minimumBytes, 19200)
 
-test('zero or invalid constructor values fall back to defaults', () => {
+  const high = recorder({ sampleRate: 48000 })
+  expectEqual(high._chunkBytes, 9600)
+  expectEqual(high._bytesPerMs, 96)
+  expectEqual(high._minimumBytes, 57600)
+
   expectEqual(recorder({ sampleRate: 0 })._sampleRate, 16000)
   expectEqual(recorder({ minimumDurationMs: Number.NaN })._minimumDurationMs, 600)
 })
@@ -55,20 +70,12 @@ test('mono s16 WAV headers preserve sizes at every capture rate', () => {
   }
 })
 
-test('recording ids are UTC timestamp file names', () => {
-  const id = recordingIdForNow()
-  expectEqual(/^\d{8}T\d{6}\d{3}$/.test(id), true)
-  expectEqual(id.length, 18)
-})
-
-test('ids differ across different milliseconds', () => {
+test('recording ids are UTC timestamps that advance across milliseconds', () => {
   const a = recordingIdForNow()
+  expectEqual(/^\d{8}T\d{6}\d{3}$/.test(a), true)
   const t = Date.now()
-  while (Date.now() <= t) {
-    /* spin to the next millisecond */
-  }
-  const b = recordingIdForNow()
-  expectEqual(a === b, false)
+  while (Date.now() <= t) { /* spin to next ms */ }
+  expectEqual(a === recordingIdForNow(), false)
 })
 
 test('muted capture drops cue-period PCM and unmute resumes writing', async () => {
@@ -80,15 +87,14 @@ test('muted capture drops cue-period PCM and unmute resumes writing', async () =
   const bytes = new Uint8Array(value._chunkBytes)
   value._stream = {
     read_bytes_async: async () => {
-      if (count++ === 0) {
-        return { get_size: () => bytes.length, get_data: () => bytes }
-      }
+      if (count++ === 0) return { get_size: () => bytes.length, get_data: () => bytes }
       return { get_size: () => 0 }
     }
   }
   await value._readLoop()
   expectEqual(value._totalBytes, 0)
   expectEqual(writes.length, 0)
+
   value.unmute()
   count = 0
   await value._readLoop()
@@ -108,13 +114,9 @@ test('a read requested before the sound gate opens is never accepted later', asy
     read_bytes_async: async () => {
       if (calls++ === 0) {
         return new Promise(resolve => {
-          release = () => resolve({
-            get_size: () => data.length,
-            get_data: () => data
-          })
+          release = () => resolve({ get_size: () => data.length, get_data: () => data })
         })
       }
-
       return { get_size: () => 0 }
     }
   }
@@ -169,8 +171,20 @@ test('stop preserves buffered tail PCM in the completed WAV', async () => {
   expectEqual(Array.from(wav.slice(44)), [...captured, ...tail])
 })
 
+test('short capture returns short-tap and discards partial file', async () => {
+  const value = recorder({ minimumDurationMs: 600 })
+  value._process = { send_signal: () => {} }
+  value._readPromise = Promise.resolve()
+  value._output = Gio.MemoryOutputStream.new_resizable()
+  value._totalBytes = 3200 // 100ms at 16 kHz
+
+  const outcome = await value.stop()
+  expectEqual(outcome, { kind: 'short-tap', durationMs: 100 })
+  expectEqual(value._output, null)
+})
+
 test('stalled pw-record is terminated and its partial recording discarded', async () => {
-  const value = recorder()
+  const value = recorder({ stopTimeoutMs: 40 })
   const cancellable = new Gio.Cancellable()
   let forced = false
   let signalled = false

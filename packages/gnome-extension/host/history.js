@@ -3,29 +3,53 @@ import GLib from 'gi://GLib'
 
 import { presentFailure } from './feedback.js'
 
-// Append-only JSONL history plus retained WAV recordings under the state
-// directory. Entries carry one logical voice input per root id; retry
-// attempts attach to their root and consume no retention slots.
+// One JSONL line per logical voice input under ${XDG_STATE_HOME}/toas/history.jsonl,
+// plus optional retained WAV recordings under recordings/. All writes use PRIVATE
+// (0600) permissions and atomic replacement on prune/update/clear.
 
 const DEFAULT_PAGE_SIZE = 30
 const PREVIEW_MAX = 60
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
+export function historyFilePath() {
+  return GLib.build_filenamev([GLib.get_user_state_dir(), 'toas', 'history.jsonl'])
+}
+
+export function readHistoryFile(path = historyFilePath()) {
+  if (!GLib.file_test(path, GLib.FileTest.EXISTS)) return []
+  const [, bytes] = GLib.file_get_contents(path)
+  return decoder
+    .decode(bytes)
+    .split('\n')
+    .filter(Boolean)
+    .flatMap(line => {
+      try {
+        return [JSON.parse(line)]
+      } catch {
+        return []
+      }
+    })
+}
+
+// Read-only helper for Preferences (e.g., building an AI optimization prompt)
+// without instantiating HistoryStore or touching retention state.
+export function readRecentHistory(limit = DEFAULT_PAGE_SIZE, path = historyFilePath()) {
+  const entries = readHistoryFile(path)
+  return entries.slice(-limit).reverse()
+}
+
 export class HistoryStore {
   constructor(settings) {
     this._settings = settings
     this._entries = null
-    this._recent = null
     this.stateDirectory = GLib.build_filenamev([GLib.get_user_state_dir(), 'toas'])
     this.recordingsDirectory = GLib.build_filenamev([this.stateDirectory, 'recordings'])
     this._historyPath = GLib.build_filenamev([this.stateDirectory, 'history.jsonl'])
 
     GLib.mkdir_with_parents(this.recordingsDirectory, 0o700)
     this._settingsChangedId = this._settings.connect('changed', (_settings, key) => {
-      if (key === 'history-limit' || key === 'recording-limit') {
-        this._pruneSafely()
-      }
+      if (key === 'history-limit' || key === 'recording-limit') this._pruneSafely()
     })
     const entries = this._pruneSafely()
     this._removeOrphanedRecordings(entries)
@@ -43,7 +67,6 @@ export class HistoryStore {
 
     const { retained, changed } = this._applyLimits(entries)
     this._entries = retained
-    this._recent = listEntries(retained, { limit: DEFAULT_PAGE_SIZE })
 
     if (changed) {
       this._writeEntries(retained)
@@ -59,25 +82,35 @@ export class HistoryStore {
     return retainedEntry
   }
 
-  // Newest-first logical voice inputs. Reuses the cached first page so
-  // menu opens avoid synchronous disk reads.
-  list({ limit = DEFAULT_PAGE_SIZE, beforeId = null } = {}) {
-    if (!beforeId && limit <= DEFAULT_PAGE_SIZE && this._recent) {
-      return this._recent.slice(0, limit)
+  // Updates an existing voice input in place after a retry while preserving
+  // its id and audio metadata.
+  update(id, fields) {
+    const entries = this._entries ?? this.readEntries()
+    const index = entries.findIndex(entry => entry.id === id)
+    if (index < 0) return null
+
+    const current = entries[index]
+    const updated = {
+      ...current,
+      time: fields.time ?? current.time,
+      status: fields.status,
+      transcribe: fields.transcribe
     }
-    return listEntries(this._entries ?? this.readEntries(), { limit, beforeId })
+    if (typeof fields.text === 'string' && fields.text) updated.text = fields.text
+    else delete updated.text
+    if (fields.refine) updated.refine = fields.refine
+    else delete updated.refine
+
+    entries[index] = updated
+    this._entries = entries
+    this._writeEntries(entries)
+    return updated
   }
 
-  appendAttempt(original, entry) {
-    const rootId = original?.retryOf ?? original?.id
-    const source = this._recent?.find(candidate => candidate.id === rootId)
-      ?? (this._entries ?? this.readEntries()).find(candidate => candidate.id === rootId && !candidate.retryOf)
-    if (!source) return null
-
-    const attempt = { ...entry, id: entry.id ?? GLib.uuid_string_random(), retryOf: source.id }
-    delete attempt.audio
-    this.append(attempt)
-    return attempt
+  // Newest-first voice inputs served directly from the in-memory cache.
+  list({ limit = DEFAULT_PAGE_SIZE } = {}) {
+    const entries = this._entries ?? this.readEntries()
+    return entries.slice(-limit).reverse()
   }
 
   resolveAudio(entry) {
@@ -90,13 +123,11 @@ export class HistoryStore {
 
   clear() {
     const entries = this._entries ?? this.readEntries()
-    const count = entries.filter(entry => !entry.retryOf).length
-
+    const count = entries.length
     if (GLib.file_test(this._historyPath, GLib.FileTest.EXISTS)) {
-      GLib.file_set_contents(this._historyPath, '')
+      this._writeEntries([])
     }
     this._entries = []
-    this._recent = []
     this._forEachRecording(name => this.discardRecording({ path: GLib.build_filenamev([this.recordingsDirectory, name]) }))
     return count
   }
@@ -113,18 +144,19 @@ export class HistoryStore {
     }
   }
 
-  // Never throws: a broken history file must not take down the extension.
+  readEntries() {
+    return readHistoryFile(this._historyPath)
+  }
+
   _pruneSafely() {
     try {
       const entries = this._entries ?? this.readEntries()
       const { retained, changed } = this._applyLimits(entries)
       if (changed) this._writeEntries(retained)
       this._entries = retained
-      this._recent = listEntries(retained, { limit: DEFAULT_PAGE_SIZE })
       return retained
     } catch (error) {
       this._entries = null
-      this._recent = null
       console.error(`[toas] Could not prune history: ${error.message}`)
       return null
     }
@@ -132,31 +164,34 @@ export class HistoryStore {
 
   _applyLimits(entries) {
     const historyLimit = this._settings.get_uint('history-limit')
-    const roots = entries.filter(entry => !entry.retryOf)
-    const retainedRootIds = new Set((historyLimit > 0 ? roots.slice(-historyLimit) : []).map(entry => entry.id))
-
-    for (const entry of roots) {
-      if (!retainedRootIds.has(entry.id)) {
-        this._discardEntryRecording(entry)
-      }
+    const dropEntries = Math.max(0, entries.length - historyLimit)
+    for (const entry of entries.slice(0, dropEntries)) {
+      this._discardEntryRecording(entry)
     }
 
-    const retained = entries.filter(entry => retainedRootIds.has(entry.retryOf ?? entry.id))
+    const retained = entries.slice(dropEntries)
     const recordingLimit = this._settings.get_uint('recording-limit')
-    const withAudio = retained.map((entry, index) => ({ entry, index })).filter(({ entry }) => !entry.retryOf && entry.audio?.file)
-    const dropCount = Math.max(0, withAudio.length - recordingLimit)
+    const withAudio = retained.map((entry, index) => ({ entry, index })).filter(({ entry }) => entry.audio?.file)
+    const dropAudio = Math.max(0, withAudio.length - recordingLimit)
 
-    for (const { entry, index } of withAudio.slice(0, dropCount)) {
+    for (const { entry, index } of withAudio.slice(0, dropAudio)) {
       this._discardEntryRecording(entry)
       retained[index] = withoutAudioFile(entry)
     }
 
-    return { retained, changed: retained.length !== entries.length || dropCount > 0 }
+    return { retained, changed: dropEntries > 0 || dropAudio > 0 }
   }
 
+  // Atomic replacement preserving owner-only (0600) permissions.
   _writeEntries(entries) {
-    const contents = entries.length ? `${entries.map(entry => JSON.stringify(entry)).join('\n')}\n` : ''
-    GLib.file_set_contents(this._historyPath, contents)
+    const file = Gio.File.new_for_path(this._historyPath)
+    if (entries.length === 0) {
+      // GJS marshals an empty Uint8Array as NULL, which g_file_replace_contents rejects.
+      file.replace(null, false, Gio.FileCreateFlags.PRIVATE, null).close(null)
+      return
+    }
+    const contents = `${entries.map(entry => JSON.stringify(entry)).join('\n')}\n`
+    file.replace_contents(encoder.encode(contents), null, false, Gio.FileCreateFlags.PRIVATE, null)
   }
 
   _discardEntryRecording(entry) {
@@ -187,27 +222,10 @@ export class HistoryStore {
     }
   }
 
-  readEntries() {
-    if (!GLib.file_test(this._historyPath, GLib.FileTest.EXISTS)) return []
-    const [, bytes] = GLib.file_get_contents(this._historyPath)
-    return decoder
-      .decode(bytes)
-      .split('\n')
-      .filter(Boolean)
-      .flatMap(line => {
-        try {
-          return [JSON.parse(line)]
-        } catch {
-          return []
-        }
-      })
-  }
-
   destroy() {
     if (this._settingsChangedId) this._settings.disconnect(this._settingsChangedId)
     this._settingsChangedId = 0
     this._entries = null
-    this._recent = null
     this._settings = null
   }
 }
@@ -227,16 +245,6 @@ export function formatDuration(ms) {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
 
-export function projectLatestAttempt(entry, latest = null) {
-  if (!latest) return entry
-  const projected = { ...entry, status: latest.status, transcribe: latest.transcribe }
-  if (Object.hasOwn(latest, 'text')) projected.text = latest.text
-  else delete projected.text
-  if (latest.refine) projected.refine = latest.refine
-  else delete projected.refine
-  return projected
-}
-
 export function extractText(entry) {
   return String(entry?.text ?? '')
 }
@@ -249,37 +257,6 @@ export function previewText(entry) {
   }
   if (!text) return '(no text)'
   return text.length > PREVIEW_MAX ? `${text.slice(0, PREVIEW_MAX - 1)}…` : text
-}
-
-function listEntries(entries, { limit, beforeId = null }) {
-  const latestRetries = new Map()
-  const listed = []
-  let collecting = !beforeId
-  let foundBefore = !beforeId
-
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]
-    if (entry.retryOf) {
-      if (!latestRetries.has(entry.retryOf)) latestRetries.set(entry.retryOf, entry)
-      continue
-    }
-
-    const latest = latestRetries.get(entry.id) ?? null
-    latestRetries.delete(entry.id)
-
-    if (!collecting) {
-      if (entry.id === beforeId) {
-        collecting = true
-        foundBefore = true
-      }
-      continue
-    }
-
-    listed.push(projectLatestAttempt(entry, latest))
-    if (listed.length >= limit) break
-  }
-
-  return beforeId && !foundBefore ? [] : listed
 }
 
 function withoutAudioFile(entry) {

@@ -33,7 +33,7 @@ The friendly user-facing label for saved voice-input results.
 _Avoid_: Recent voice inputs, session history
 
 **History item**:
-A saved voice-input result or processing attempt shown in history.
+A saved voice-input result shown in history.
 _Avoid_: Session
 
 **Private mode**:

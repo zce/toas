@@ -70,10 +70,6 @@
       <default>'tap'</default>
       <summary>Stop recording sound style</summary>
     </key>
-    <key name="experimental-matrix-hud" type="b">
-      <default>false</default>
-      <summary>Use the experimental matrix HUD instead of the standard overlay</summary>
-    </key>
 
     <key name="auto-paste" type="b">
       <default>true</default>

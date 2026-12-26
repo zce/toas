@@ -249,3 +249,14 @@ export function buildConnectionTestRow({ title = 'Connection', runTest }) {
     }
   }
 }
+
+export function buildHeaderCopyButton({ label = 'Copy AI prompt', tooltip = '', onClicked }) {
+  const button = new Gtk.Button({
+    valign: Gtk.Align.CENTER,
+    tooltip_text: tooltip,
+    child: new Adw.ButtonContent({ icon_name: 'edit-copy-symbolic', label })
+  })
+  button.add_css_class('flat')
+  button.connect('clicked', onClicked)
+  return button
+}

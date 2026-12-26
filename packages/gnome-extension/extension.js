@@ -14,7 +14,6 @@ import { TextPaster } from './host/output.js'
 import { CoreRunner } from './host/runner.js'
 import { ConfirmDialog } from './ui/dialog.js'
 import { ToasIndicator } from './ui/indicator.js'
-import { ShellOverlayView } from './ui/legacy-overlay.js'
 import { MatrixOverlayView } from './ui/matrix-overlay.js'
 import { ToasOverlayPresenter } from './ui/overlay.js'
 
@@ -42,11 +41,7 @@ export default class ToasExtension extends Extension {
       ))
       this._indicator.setPrivateMode(this._settings.get_boolean('private-mode'))
 
-      this._matrixHud = this._settings.get_boolean('experimental-matrix-hud')
-      this._voiceState = 'idle'
-      this._overlay = new ToasOverlayPresenter({
-        view: this._matrixHud ? new MatrixOverlayView() : new ShellOverlayView()
-      })
+      this._overlay = new ToasOverlayPresenter({ view: new MatrixOverlayView() })
       this._coreRunner = new CoreRunner({ settings: this._settings })
       this._output = new TextPaster(this._settings)
       try {
@@ -64,17 +59,9 @@ export default class ToasExtension extends Extension {
         overlay: this._overlay,
         notifier,
         cues: this._earcons,
-        onStateChanged: (state, message) => {
-          this._voiceState = state
-          this._indicator?.render(state, message)
-          if (state === 'idle') this._syncOverlayView()
-        }
+        onStateChanged: (state, message) => this._indicator?.render(state, message)
       })
-
       this._overlay.setOnCancelRequested?.(() => this._orchestrator?.cancel())
-      this._signalIds.push(this._settings.connect('changed::experimental-matrix-hud', () =>
-        this._syncOverlayView()
-      ))
 
       this._onboarding = new OnboardingManager({
         settings: this._settings,
@@ -133,7 +120,7 @@ export default class ToasExtension extends Extension {
       this[key]?.destroy()
       this[key] = null
     }
-    this._onboarding = this._historyClipboard = this._settings = this._voiceState = null
+    this._onboarding = this._historyClipboard = this._settings = null
   }
 
   _indicatorPlacement() {
@@ -145,18 +132,6 @@ export default class ToasExtension extends Extension {
 
   _syncIndicatorPlacement() {
     this._indicator?.setPanelPlacement(this._indicatorPlacement())
-  }
-
-  _syncOverlayView() {
-    if (!this._overlay || (this._voiceState !== 'idle' && this._voiceState !== 'error')) return
-    const matrix = this._settings.get_boolean('experimental-matrix-hud')
-    if (matrix === this._matrixHud) return
-    try {
-      this._overlay.replaceView(matrix ? new MatrixOverlayView() : new ShellOverlayView())
-      this._matrixHud = matrix
-    } catch (error) {
-      console.error(`[toas] Could not switch HUD: ${error.message}`)
-    }
   }
 
   _guardReadyToRecord() {
@@ -180,12 +155,12 @@ export default class ToasExtension extends Extension {
   async _retrySession(entry, notifier) {
     this._indicator?.menu.close()
     notifier.notify('Trying again', 'Processing the retained recording again.')
-    const attempt = await this._orchestrator?.retry(entry)
+    const updated = await this._orchestrator?.retry(entry)
 
-    if (attempt?.status === 'ok') {
+    if (updated?.status === 'ok') {
       notifier.notify('Retry succeeded', 'Open the menu to copy the new result.')
-    } else if (attempt?.status === 'error') {
-      const error = attempt.refine?.error ?? attempt.transcribe?.error
+    } else if (updated?.status === 'error') {
+      const error = updated.refine?.error ?? updated.transcribe?.error
       const presentation = presentFailure(error ? { category: error.code, message: error.message } : null)
       notifier.notify('Retry failed', presentation ? `${presentation.summary}. ${presentation.guidance}` : 'Try again.')
     }

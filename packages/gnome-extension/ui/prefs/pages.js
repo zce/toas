@@ -1,6 +1,7 @@
 // Libadwaita Preferences pages: General, Processing, and Recording & Privacy.
 
 import Adw from 'gi://Adw'
+import Gdk from 'gi://Gdk'
 import Gio from 'gi://Gio'
 import Gtk from 'gi://Gtk'
 
@@ -17,8 +18,10 @@ import {
   writeProviderSecret
 } from '../../host/config.js'
 import { DEFAULT_END_CUE, DEFAULT_START_CUE } from '../../host/earcon-synthesis.js'
+import { readRecentHistory } from '../../host/history.js'
 import {
   AUDIO_QUALITY_OPTIONS,
+  buildOptimizationPrompt,
   CUE_OPTIONS,
   evaluateProcessingState,
   normalizeEndpointOverride,
@@ -31,6 +34,7 @@ import {
   buildComboRow,
   buildConnectionTestRow,
   buildEnvAwareEntryRow,
+  buildHeaderCopyButton,
   buildShortcutRow,
   buildSpinRow,
   buildTextAreaRow
@@ -81,19 +85,16 @@ export function buildGeneralPage(settings) {
       onSelected: value => settings.set_string(key, value)
     })
   }
-  const matrixHud = new Adw.SwitchRow({ title: 'Experimental UI', subtitle: 'Use the dot-matrix overlay.' })
-  settings.bind('experimental-matrix-hud', matrixHud, 'active', Gio.SettingsBindFlags.DEFAULT)
   addAll(feedbackGroup, [
     soundRow('start', 'Start sound', DEFAULT_START_CUE),
-    soundRow('end', 'Stop sound', DEFAULT_END_CUE),
-    matrixHud
+    soundRow('end', 'Stop sound', DEFAULT_END_CUE)
   ])
 
   addAll(page, [shortcutGroup, topBarGroup, outputGroup, feedbackGroup])
   return page
 }
 
-export function buildProcessingPage(settings, providers) {
+export function buildProcessingPage(settings, providers, { onToast = null } = {}) {
   const page = new Adw.PreferencesPage({ name: 'processing', title: 'Processing', icon_name: 'system-run-symbolic' })
   const banner = new Adw.Banner({ title: '', revealed: false, use_markup: false })
   banner.add_css_class('toas-config-banner')
@@ -102,7 +103,36 @@ export function buildProcessingPage(settings, providers) {
   const config = readProcessingConfig(settings, providers)
   const saveConfig = () => writeProcessingConfig(settings, config)
 
-  const contextGroup = new Adw.PreferencesGroup({ title: 'Context' })
+  let lastState = null
+
+  const copyOptimizationPrompt = target => {
+    const providerId = config.transcription.provider
+    const providerLabel = providers.get(providerId)?.manifest?.label ?? providerId
+    const history = readRecentHistory(30)
+    const prompt = buildOptimizationPrompt({
+      target,
+      context: settings.get_string('context'),
+      instructions: config.refine.instructions,
+      refineEnabled: config.refine.enabled,
+      transcriptionProvider: providerId,
+      transcriptionLabel: providerLabel,
+      transcriptionSupportsContext: Boolean(lastState?.primary?.capabilities?.context),
+      history
+    })
+    Gdk.Display.get_default()?.get_clipboard().set(prompt)
+    const hasSamples = history.some(entry => entry?.status === 'ok')
+    const label = target === 'refine' ? 'Refine Instructions' : 'Context'
+    onToast?.(hasSamples ? `Copied AI prompt for ${label}` : `Copied AI prompt for ${label} (no local history yet)`)
+  }
+
+  const contextGroup = new Adw.PreferencesGroup({
+    title: 'Context',
+    header_suffix: buildHeaderCopyButton({
+      label: 'Copy AI prompt',
+      tooltip: 'Copy a prompt with recent history to optimize Context with an AI agent',
+      onClicked: () => copyOptimizationPrompt('context')
+    })
+  })
   contextGroup.add(buildTextAreaRow({
     placeholder: 'Names, technical terms, or background that help recognition.',
     minHeight: 168,
@@ -201,9 +231,15 @@ export function buildProcessingPage(settings, providers) {
     addAll(transcriptionGroup, transcriptionDetailRows)
   }
 
+  const refineCopyButton = buildHeaderCopyButton({
+    label: 'Copy AI prompt',
+    tooltip: 'Copy a prompt with recent history to optimize Refine Instructions with an AI agent',
+    onClicked: () => copyOptimizationPrompt('refine')
+  })
   const refineGroup = new Adw.PreferencesGroup({
     title: 'Refine',
-    description: 'Optional OpenAI-compatible pass after transcription.'
+    description: 'Optional OpenAI-compatible pass after transcription.',
+    header_suffix: refineCopyButton
   })
   const refineProviderId = refineProviderIdFor(providers)
   const refineFields = providers.get(refineProviderId)?.manifest?.fields || []
@@ -284,7 +320,11 @@ export function buildProcessingPage(settings, providers) {
     refineConnection.row
   ]
 
-  const syncRefineVisibility = () => refineDetailRows.forEach(row => { row.visible = Boolean(config.refine.enabled) })
+  const syncRefineVisibility = () => {
+    const enabled = Boolean(config.refine.enabled)
+    refineCopyButton.visible = enabled
+    refineDetailRows.forEach(row => { row.visible = enabled })
+  }
   refineToggle.connect('notify::active', () => {
     config.refine.enabled = refineToggle.active
     saveConfig()
@@ -307,6 +347,7 @@ export function buildProcessingPage(settings, providers) {
     const coreConfig = toCoreConfig(config, providers, { resolveEnv: true })
     const secrets = snapshotProviderSecrets(settings, providers)
     const state = evaluateProcessingState({ config, coreConfig, secrets, providers })
+    lastState = state
 
     contextGroup.description = state.context.description
     if (state.context.supported) contextGroup.remove_css_class('toas-context-unused')

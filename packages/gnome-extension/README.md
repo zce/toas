@@ -36,9 +36,8 @@ record -> transcribe -> optional refine -> focused application
 ```
 
 The extension lives in the GNOME top bar. Hold the default `Ctrl+Shift+Space`, speak,
-and release the modifiers. The standard overlay shows a waveform and processing-stage labels. An optional
-experimental overlay uses a dot-matrix waveform and processing indicator instead,
-without opening another application.
+and release the modifiers. A compact dot-matrix overlay shows live voice activity and
+processing status without opening another application.
 
 ## Cloud Intelligence, Local Lightness
 
@@ -201,6 +200,10 @@ that may help processing.
 Providers that support Context receive the text verbatim. Providers without Context support
 never receive it.
 
+Use **Copy AI prompt** in the Context group header to copy a self-contained optimization
+prompt containing your current Context and recent local history (without secrets or file
+paths), ready to paste into any AI agent.
+
 ### Refine
 
 Refine is optional and runs as a separate text-processing step after transcription over any
@@ -208,7 +211,9 @@ OpenAI-compatible Chat Completions endpoint (for example OpenAI, Ollama, OpenRou
 DeepSeek, vLLM, or MiMo).
 
 Enable **Refine** in Preferences and configure the **Base URL**, **API key**, **Model**,
-**Reasoning**, and your own **Instructions**.
+**Reasoning**, and your own **Instructions**. When Refine is enabled, **Copy AI prompt**
+in the Refine header copies a prompt comparing your recent raw and refined outputs so an
+AI agent can help tighten your Instructions.
 
 The **If refine fails** setting controls what happens when Refine fails:
 
@@ -253,7 +258,7 @@ desktop notification with a next action.
 
 If Refine fails, behavior follows the configured **If refine fails** policy.
 
-The standard overlay's close button or the experimental overlay's capsule cancels a live voice input.
+Hovering and clicking the overlay capsule cancels a live voice input.
 
 If the original target window is unavailable or focus changes during processing,
 the result stays on the clipboard with a notice.
@@ -292,7 +297,7 @@ was captured.
 Recent voice inputs are listed directly in the top-bar menu. Each row has a copy action;
 failed voice inputs also offer retry while their recording is still retained.
 
-Retry reprocesses the stored recording and appends a linked attempt without pasting.
+Retry reprocesses the stored recording and updates the history entry in place without pasting.
 
 The **Private mode** switch in Preferences (**Recording & Privacy**) suspends retention for new voice inputs.
 Existing history stays visible and `Clear History` keeps working while it is on.
@@ -305,8 +310,8 @@ ${XDG_STATE_HOME:-~/.local/state}/toas/
   recordings/*.wav
 ```
 
-`History entries` defaults to 30 and limits saved voice inputs. Retry attempts stay attached
-to their original voice input and do not consume additional history slots. `Saved recordings`
+`History entries` defaults to 30 and limits saved voice inputs. Retries update the existing
+entry in place and do not consume additional history slots. `Saved recordings`
 defaults to 20 and limits retained WAV files. Set `Saved recordings` to 0 to keep text history
 without retaining completed audio. Recording duration and sample-rate metadata remain even
 when the WAV file is no longer retained.

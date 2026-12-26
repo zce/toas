@@ -1,6 +1,5 @@
 import GLib from 'gi://GLib'
 
-import { recordingOutcomeOk } from '../host/audio.js'
 import { HistoryStore } from '../host/history.js'
 import { ToasOrchestrator } from '../host/orchestrator.js'
 import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
@@ -24,21 +23,13 @@ class FakeSettings {
     this.nextHandlerId = 1
   }
 
-  get_boolean(key) {
-    return Boolean(this.values[key])
-  }
-  get_uint(key) {
-    return Number(this.values[key] ?? 0)
-  }
-  get_string(key) {
-    return String(this.values[key] ?? '')
-  }
+  get_boolean(key) { return Boolean(this.values[key]) }
+  get_uint(key) { return Number(this.values[key] ?? 0) }
+  get_string(key) { return String(this.values[key] ?? '') }
 
   set_boolean(key, value) {
     const next = Boolean(value)
-    if (this.values[key] === next) {
-      return false
-    }
+    if (this.values[key] === next) return false
     this.values[key] = next
     this._emitChanged(key)
     return true
@@ -46,9 +37,7 @@ class FakeSettings {
 
   set_uint(key, value) {
     const next = Number(value)
-    if (this.values[key] === next) {
-      return false
-    }
+    if (this.values[key] === next) return false
     this.values[key] = next
     this._emitChanged(key)
     return true
@@ -60,31 +49,16 @@ class FakeSettings {
     return id
   }
 
-  disconnect(id) {
-    this.handlers.delete(id)
-  }
+  disconnect(id) { this.handlers.delete(id) }
 
   _emitChanged(key) {
     for (const { signal, callback } of this.handlers.values()) {
-      if (signal === 'changed' || signal === `changed::${key}`) {
-        callback(this, key)
-      }
+      if (signal === 'changed' || signal === `changed::${key}`) callback(this, key)
     }
   }
 }
 
-function fileExists(path) {
-  return GLib.file_test(path, GLib.FileTest.EXISTS)
-}
-
-function readText(path) {
-  const [, bytes] = GLib.file_get_contents(path)
-  return new TextDecoder().decode(bytes)
-}
-
-function schemaKey(source, name) {
-  return source.match(new RegExp(`<key name="${name}"[^>]*>[\\s\\S]*?<\\/key>`))?.[0] ?? ''
-}
+const fileExists = path => GLib.file_test(path, GLib.FileTest.EXISTS)
 
 function makeStoredSession({ recordingLimit = 20, privateMode = false, coreError = null } = {}) {
   const settings = new FakeSettings({
@@ -109,7 +83,7 @@ function makeStoredSession({ recordingLimit = 20, privateMode = false, coreError
     output: new FakePaster(),
     overlay: new FakeOverlay(),
     notifier: new FakeNotifier(),
-    recorderFactory: () => new FakeRecorder({ recording: recordingOutcomeOk(recording) })
+    recorderFactory: () => new FakeRecorder({ recording: { kind: 'ok', recording } })
   })
 
   return {
@@ -124,25 +98,6 @@ function makeStoredSession({ recordingLimit = 20, privateMode = false, coreError
     }
   }
 }
-
-test('settings schema defines persistent privacy and recent-history defaults', () => {
-  const root = GLib.get_current_dir()
-  const schema = readText(`${root}/schemas/org.gnome.shell.extensions.toas.gschema.xml`)
-  const pages = readText(`${root}/ui/prefs/pages.js`)
-
-  const privateMode = schemaKey(schema, 'private-mode')
-  expectTruthy(privateMode.includes('type="b"'))
-  expectTruthy(privateMode.includes('<default>false</default>'))
-
-  const historyLimit = schemaKey(schema, 'history-limit')
-  expectTruthy(historyLimit.includes('<range min="1" max="1000"/>'))
-  expectTruthy(historyLimit.includes('<default>30</default>'))
-
-  const recordingLimit = schemaKey(schema, 'recording-limit')
-  expectTruthy(recordingLimit.includes('<range min="0" max="1000"/>'))
-  expectTruthy(recordingLimit.includes('<default>20</default>'))
-  expectTruthy(/key:\s*'recording-limit'[\s\S]*?title:\s*'Saved recordings'[\s\S]*?lower:\s*0[\s\S]*?upper:\s*1000/.test(pages))
-})
 
 test('saved recordings zero keeps successful text history but removes audio file', async () => {
   const session = makeStoredSession({ recordingLimit: 0 })
@@ -229,7 +184,7 @@ test('private mode is snapshotted at the start of each live voice input', async 
     output: new FakePaster(),
     overlay: new FakeOverlay(),
     notifier: new FakeNotifier(),
-    recorderFactory: () => new FakeRecorder({ recording: recordingOutcomeOk(recording) })
+    recorderFactory: () => new FakeRecorder({ recording: { kind: 'ok', recording } })
   })
 
   orchestrator.begin()

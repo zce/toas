@@ -836,4 +836,77 @@ test('resolved input capabilities, not Provider identity, decide product suitabi
   expectEqual(transport.requests.length, 0)
 })
 
+test('onStage reports refine after primary completes and skips it when refine is disabled', async () => {
+  const events = []
+  const transport = new FakeTransport({
+    responses: [dashscopeResponse('primary text'), chatResponse('refined text')]
+  })
+  const originalSend = transport.send.bind(transport)
+  transport.send = async (request, sig, timeoutMs) => {
+    events.push(`send:${transport.requests.length}`)
+    return originalSend(request, sig, timeoutMs)
+  }
+
+  await runCore({
+    config: {
+      providers: REFINE_PROVIDERS,
+      primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
+      refine: {
+        enabled: true,
+        provider: 'openai-compatible',
+        values: { model: 'gemma4' },
+        instructions: 'Polish.',
+        onError: 'fallback'
+      }
+    },
+    audio: AUDIO,
+    context: CONTEXT,
+    secrets: SECRETS,
+    runtime: runtimeFor(transport),
+    signal: null,
+    onStage: stage => events.push(`stage:${stage}`)
+  })
+  expectEqual(events, ['send:0', 'stage:refine', 'send:1'])
+
+  const disabledStages = []
+  await runCore({
+    config: baseConfig({ provider: 'qwen' }),
+    audio: AUDIO,
+    context: CONTEXT,
+    secrets: SECRETS,
+    runtime: runtimeFor(new FakeTransport({ responses: [dashscopeResponse('only primary')] })),
+    signal: null,
+    onStage: stage => disabledStages.push(stage)
+  })
+  expectEqual(disabledStages, [])
+})
+
+test('refine configuration error (missing API key) falls back to primary text when onError is fallback', async () => {
+  const transport = new FakeTransport({ responses: [dashscopeResponse('primary text')] })
+  const result = await runCore({
+    config: {
+      providers: REFINE_PROVIDERS,
+      primary: { provider: 'qwen', values: { model: 'qwen-audio-3.1-asr-flash' } },
+      refine: {
+        enabled: true,
+        provider: 'openai-compatible',
+        values: { model: 'gemma4' },
+        instructions: 'Polish.',
+        onError: 'fallback'
+      }
+    },
+    audio: AUDIO,
+    context: CONTEXT,
+    secrets: { [secretKey('qwen', 'key')]: 'qwen-secret' },
+    runtime: runtimeFor(transport),
+    signal: null
+  })
+
+  expectEqual(transport.requests.length, 1)
+  expectEqual(result.text, 'primary text')
+  expectEqual(result.warning.type, 'refine-failed')
+  expectEqual(result.trace[1].status, 'error')
+  expectEqual(result.trace[1].errorCategory, 'configuration')
+})
+
 await run()

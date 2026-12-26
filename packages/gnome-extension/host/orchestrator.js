@@ -1,12 +1,6 @@
 import GLib from 'gi://GLib'
 
-import {
-  AudioRecorder,
-  DEFAULT_SAMPLE_RATE,
-  RecorderOutcomeKind,
-  resolveMinimumRecordingDuration,
-  resolveSampleRate
-} from './audio.js'
+import { AudioRecorder, DEFAULT_SAMPLE_RATE, resolveMinimumRecordingDuration, resolveSampleRate } from './audio.js'
 import { presentFailure } from './feedback.js'
 import { AttemptSignal } from './transport.js'
 
@@ -111,12 +105,12 @@ export class ToasOrchestrator {
     }
     if (this._run !== run) return
 
-    if (outcome.kind === RecorderOutcomeKind.SHORT_TAP || outcome.kind === RecorderOutcomeKind.CANCELLED) {
+    if (outcome.kind === 'short-tap' || outcome.kind === 'cancelled') {
       this._finishRun(run)
       this._transition('idle')
       return
     }
-    if (outcome.kind === RecorderOutcomeKind.CAPTURE_FAILURE) {
+    if (outcome.kind === 'capture-failure') {
       this._failLive(run, 'recording', outcome.error ?? new Error('Recording failed'))
       return
     }
@@ -127,7 +121,7 @@ export class ToasOrchestrator {
 
     // Stop cue plays only for a valid completed capture.
     this._cues?.play('end')
-    if (outcome.kind === RecorderOutcomeKind.SIZE_LIMIT) {
+    if (outcome.kind === 'size-limit') {
       this._notifier.notify('Recording limit reached', 'The recording hit its cap, so it was cut off and is being processed.')
     }
 
@@ -181,7 +175,7 @@ export class ToasOrchestrator {
   }
 
   // Retry borrows retained audio, processes it with current config, and
-  // appends a linked attempt without recording, deleting audio, or pasting.
+  // updates the history entry in place without recording, deleting audio, or pasting.
   async retry(originalEntry) {
     if (this._state !== 'idle') return null
     const audio = this._history.resolveAudio(originalEntry)
@@ -209,10 +203,10 @@ export class ToasOrchestrator {
     try {
       run.result = await this._process(run.recording, run)
       if (this._run !== run) return null
-      const attempt = this._appendRetryAttempt(originalEntry, run)
+      const updated = this._updateRetryEntry(originalEntry, run)
       this._finishRun(run)
       this._transition('idle')
-      return attempt
+      return updated
     } catch (error) {
       return this._run === run ? this._failRetry(run, originalEntry, error) : null
     }
@@ -277,10 +271,10 @@ export class ToasOrchestrator {
     }
 
     console.error(`[toas] ${error?.stack ?? error}`)
-    const attempt = this._appendRetryAttempt(originalEntry, run, failure)
+    const updated = this._updateRetryEntry(originalEntry, run, failure)
     this._finishRun(run)
     this._presentError(presentation.summary)
-    return attempt
+    return updated
   }
 
   _failDelivery(run, error) {
@@ -311,13 +305,13 @@ export class ToasOrchestrator {
     }
   }
 
-  _appendRetryAttempt(originalEntry, run, error = null) {
+  _updateRetryEntry(originalEntry, run, error = null) {
     try {
-      const attempt = this._history.appendAttempt(originalEntry, this._historyEntry(run, error ? 'error' : 'ok', error))
-      if (!attempt) console.warn('[toas] Retry attempt dropped: original voice input is gone')
-      return attempt
+      const updated = this._history.update(originalEntry.id, this._historyEntry(run, error ? 'error' : 'ok', error))
+      if (!updated) console.warn('[toas] Retry update dropped: original voice input is gone')
+      return updated
     } catch (historyError) {
-      console.error(`[toas] Could not save retry attempt: ${historyError.message}`)
+      console.error(`[toas] Could not update retry entry: ${historyError.message}`)
       return null
     }
   }

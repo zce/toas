@@ -25,20 +25,6 @@ export function resolveMinimumRecordingDuration(settings) {
   return Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_MINIMUM_RECORDING_DURATION_MS
 }
 
-export const RecorderOutcomeKind = {
-  OK: 'ok',
-  SHORT_TAP: 'short-tap',
-  SIZE_LIMIT: 'size-limit',
-  CAPTURE_FAILURE: 'capture-failure',
-  CANCELLED: 'cancelled'
-}
-
-export const recordingOutcomeOk = recording => ({ kind: RecorderOutcomeKind.OK, recording, error: null })
-export const recordingOutcomeShortTap = durationMs => ({ kind: RecorderOutcomeKind.SHORT_TAP, recording: null, error: null, durationMs })
-export const recordingOutcomeSizeLimit = recording => ({ kind: RecorderOutcomeKind.SIZE_LIMIT, recording, error: null })
-export const recordingOutcomeCaptureFailure = error => ({ kind: RecorderOutcomeKind.CAPTURE_FAILURE, recording: null, error })
-export const recordingOutcomeCancelled = () => ({ kind: RecorderOutcomeKind.CANCELLED, recording: null, error: null })
-
 const LEVEL_WINDOW_MS = 100
 const BYTES_PER_SAMPLE = 2
 // Bounds an accidentally open recording (~4 min at 48 kHz mono s16).
@@ -64,7 +50,8 @@ export class AudioRecorder {
     onError,
     sampleRate = DEFAULT_SAMPLE_RATE,
     minimumDurationMs = DEFAULT_MINIMUM_RECORDING_DURATION_MS,
-    captureInitiallyMuted = false
+    captureInitiallyMuted = false,
+    stopTimeoutMs = STOP_TIMEOUT_MS
   }) {
     this._recordingsDirectory = recordingsDirectory
     this._onLevel = onLevel
@@ -73,6 +60,7 @@ export class AudioRecorder {
     this._minimumDurationMs = Number.isFinite(minimumDurationMs) && minimumDurationMs > 0
       ? minimumDurationMs
       : DEFAULT_MINIMUM_RECORDING_DURATION_MS
+    this._stopTimeoutMs = stopTimeoutMs
     this._bytesPerMs = (this._sampleRate * BYTES_PER_SAMPLE) / 1000
     this._minimumBytes = this._bytesPerMs * this._minimumDurationMs
     this._chunkBytes = Math.max(BYTES_PER_SAMPLE, Math.round((this._sampleRate * LEVEL_WINDOW_MS) / 1000) * BYTES_PER_SAMPLE)
@@ -123,8 +111,8 @@ export class AudioRecorder {
     const process = this._process
     if (!process) {
       return (this._outcome = this._cancelled
-        ? recordingOutcomeCancelled()
-        : recordingOutcomeCaptureFailure(new Error('Audio capture is not running')))
+        ? { kind: 'cancelled' }
+        : { kind: 'capture-failure', error: new Error('Audio capture is not running') })
     }
 
     // Let pw-record flush buffered tail audio before ending capture.
@@ -132,7 +120,7 @@ export class AudioRecorder {
 
     let stopTimedOut = false
     const readCancellable = this._readCancellable
-    const timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, STOP_TIMEOUT_MS, () => {
+    const timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._stopTimeoutMs, () => {
       stopTimedOut = true
       try { process.force_exit() } catch { /* exited */ }
       readCancellable?.cancel()
@@ -142,10 +130,10 @@ export class AudioRecorder {
     try {
       await this._readPromise
     } catch (error) {
-      if (this._cancelled) return (this._outcome = recordingOutcomeCancelled())
+      if (this._cancelled) return (this._outcome = { kind: 'cancelled' })
       if (!stopTimedOut && !error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
         this._discardFile()
-        return (this._outcome = recordingOutcomeCaptureFailure(error))
+        return (this._outcome = { kind: 'capture-failure', error })
       }
     } finally {
       if (!stopTimedOut) GLib.source_remove(timeoutId)
@@ -155,24 +143,24 @@ export class AudioRecorder {
 
     if (stopTimedOut) {
       this._discardFile()
-      return (this._outcome = recordingOutcomeCaptureFailure(new Error('Audio capture did not stop within 3 seconds')))
+      return (this._outcome = { kind: 'capture-failure', error: new Error('Audio capture did not stop within 3 seconds') })
     }
     if (this._cancelled) {
       this._discardFile()
-      return (this._outcome = recordingOutcomeCancelled())
+      return (this._outcome = { kind: 'cancelled' })
     }
     if (this._limitReached) {
       this._finalizeWav()
-      return (this._outcome = recordingOutcomeSizeLimit(this._takeRecording()))
+      return (this._outcome = { kind: 'size-limit', recording: this._takeRecording() })
     }
     if (!this._totalBytes || this._totalBytes < this._minimumBytes) {
       const durationMs = this._totalBytes ? Math.round(this._totalBytes / this._bytesPerMs) : 0
       this._discardFile()
-      return (this._outcome = recordingOutcomeShortTap(durationMs))
+      return (this._outcome = { kind: 'short-tap', durationMs })
     }
 
     this._finalizeWav()
-    return (this._outcome = recordingOutcomeOk(this._takeRecording()))
+    return (this._outcome = { kind: 'ok', recording: this._takeRecording() })
   }
 
   _finalizeWav() {

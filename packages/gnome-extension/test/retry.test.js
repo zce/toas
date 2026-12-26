@@ -1,4 +1,4 @@
-// Retry-from-history: borrowed audio, appended attempts, and no
+// Retry-from-history: borrowed audio, in-place entry updates, and no
 // recording or delivery side effects.
 
 import { ToasOrchestrator } from '../host/orchestrator.js'
@@ -12,16 +12,19 @@ function makeOrchestrator({
     throw new Error('retry must not create a recorder')
   }
 }) {
-  return new ToasOrchestrator({
+  const output = new FakePaster()
+  const overlay = new FakeOverlay()
+  const orchestrator = new ToasOrchestrator({
     settings: { get_boolean: () => false },
     history,
     core,
-    output: new FakePaster(),
-    overlay: new FakeOverlay(),
+    output,
+    overlay,
     notifier: new FakeNotifier(),
     recorderFactory,
     onStateChanged: () => {}
   })
+  return { orchestrator, output, overlay }
 }
 
 function original(id = 'orig-1', file = `${id}.wav`) {
@@ -37,51 +40,53 @@ function waitFor(predicate, timeoutMs = 2000) {
   const startedAt = Date.now()
   return new Promise((resolve, reject) => {
     const check = () => {
-      if (predicate()) {
-        return resolve()
-      }
-      if (Date.now() - startedAt > timeoutMs) {
-        return reject(new Error('waitFor timed out'))
-      }
+      if (predicate()) return resolve()
+      if (Date.now() - startedAt > timeoutMs) return reject(new Error('waitFor timed out'))
       setTimeout(check, 5)
     }
     check()
   })
 }
 
-test('retry processes retained audio and appends an attempt without recording or output', async () => {
+test('retry processes retained audio and updates the entry in place without recording or pasting', async () => {
   const history = new FakeHistory()
   const entry = original()
   history.entries.push(entry)
   const core = new FakeCore({ text: 'retried text' })
-  const orchestrator = makeOrchestrator({ history, core })
+  const { orchestrator, output, overlay } = makeOrchestrator({ history, core })
 
-  const attempt = await orchestrator.retry(entry)
+  const updated = await orchestrator.retry(entry)
 
   expectEqual(core.calls.length, 1)
-  expectEqual(attempt.status, 'ok')
-  expectEqual(attempt.retryOf, entry.id)
-  expectEqual(attempt.text, 'retried text')
-  expectEqual(Object.hasOwn(attempt, 'audio'), false)
-  expectEqual(Object.hasOwn(attempt, 'attemptNumber'), false)
+  expectEqual(output.writes, [])
+  expectEqual(overlay.monitors, [null])
+  expectEqual(updated.id, entry.id)
+  expectEqual(updated.status, 'ok')
+  expectEqual(updated.text, 'retried text')
+  expectEqual(updated.audio, entry.audio)
+  expectEqual(Object.hasOwn(updated, 'retryOf'), false)
+  expectEqual(history.entries.length, 1)
+  expectEqual(history.get(entry.id), updated)
   expectEqual(history.discarded, [])
   orchestrator.destroy()
 })
 
-test('retry failure appends categorized stage error and preserves the original', async () => {
+test('retry failure updates entry with categorized error, clears stale text, and preserves retained audio', async () => {
   const history = new FakeHistory()
-  const entry = original('orig-2')
+  const entry = { ...original('orig-2'), status: 'ok', text: 'stale text' }
   history.entries.push(entry)
   const failure = Object.assign(new Error('DNS lookup detail'), { category: 'network' })
-  const orchestrator = makeOrchestrator({ history, core: new FakeCore({ error: failure }) })
+  const { orchestrator } = makeOrchestrator({ history, core: new FakeCore({ error: failure }) })
 
-  const attempt = await orchestrator.retry(entry)
+  const updated = await orchestrator.retry(entry)
 
-  expectEqual(attempt.status, 'error')
-  expectEqual(attempt.transcribe.error.code, 'network')
-  expectEqual(attempt.transcribe.error.message, 'DNS lookup detail')
-  expectEqual(attempt.retryOf, entry.id)
-  expectEqual(history.get(entry.id), entry)
+  expectEqual(updated.id, entry.id)
+  expectEqual(updated.status, 'error')
+  expectEqual(Object.hasOwn(updated, 'text'), false)
+  expectEqual(updated.audio, entry.audio)
+  expectEqual(updated.transcribe.error.code, 'network')
+  expectEqual(updated.transcribe.error.message, 'DNS lookup detail')
+  expectEqual(history.entries.length, 1)
   expectEqual(history.discarded, [])
   orchestrator.destroy()
 })
@@ -90,11 +95,10 @@ test('retry with pruned audio returns null and does nothing', async () => {
   const history = new FakeHistory()
   const entry = original('orig-3', null)
   history.entries.push(entry)
-  const orchestrator = makeOrchestrator({ history })
+  const { orchestrator } = makeOrchestrator({ history })
 
-  const attempt = await orchestrator.retry(entry)
-  expectEqual(attempt, null)
-  expectEqual(history.attempts, [])
+  expectEqual(await orchestrator.retry(entry), null)
+  expectEqual(history.updates, [])
   orchestrator.destroy()
 })
 
@@ -103,7 +107,7 @@ test('retry is blocked while a live voice input is active', async () => {
   const entry = original('orig-4')
   history.entries.push(entry)
   let recorderCreated = 0
-  const orchestrator = makeOrchestrator({
+  const { orchestrator } = makeOrchestrator({
     history,
     recorderFactory: () => {
       recorderCreated++
@@ -112,9 +116,9 @@ test('retry is blocked while a live voice input is active', async () => {
   })
 
   orchestrator.begin()
-  const attempt = await orchestrator.retry(entry)
+  const updated = await orchestrator.retry(entry)
 
-  expectEqual(attempt, null)
+  expectEqual(updated, null)
   expectEqual(recorderCreated, 1)
   orchestrator.cancel()
   orchestrator.destroy()
@@ -125,16 +129,16 @@ test('destroy during retry aborts processing without deleting retained audio', a
   const entry = original('orig-destroy')
   history.entries.push(entry)
   const core = new FakeCore({ delayMs: 100 })
-  const orchestrator = makeOrchestrator({ history, core })
+  const { orchestrator } = makeOrchestrator({ history, core })
 
   const pending = orchestrator.retry(entry)
   await waitFor(() => core.receivedSignals.length > 0)
   const signal = core.receivedSignals[0]
   orchestrator.destroy()
-  const attempt = await pending
+  const updated = await pending
 
   expectEqual(signal.aborted, true)
-  expectEqual(attempt, null)
+  expectEqual(updated, null)
   expectEqual(history.discarded, [])
 })
 

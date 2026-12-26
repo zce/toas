@@ -1,10 +1,11 @@
-// Live voice-input lifecycle: recording, processing, persistence,
-// delivery, cancellation, and failure handling.
+// Live voice-input lifecycle: recording, processing stages, monitor pinning,
+// persistence, delivery, cancellation, and failure handling.
 
-import { recordingOutcomeCancelled, recordingOutcomeCaptureFailure, recordingOutcomeOk, recordingOutcomeShortTap } from '../host/audio.js'
 import { ToasOrchestrator } from '../host/orchestrator.js'
 import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
+
+const okOutcome = recording => ({ kind: 'ok', recording })
 
 class FakeSettings {
   constructor(values = {}) {
@@ -17,18 +18,10 @@ class FakeSettings {
     }
   }
 
-  get_boolean(key) {
-    return Boolean(this.values[key])
-  }
-  get_string(key) {
-    return String(this.values[key] ?? '')
-  }
-  get_uint(key) {
-    return Number(this.values[key] ?? 0)
-  }
-  set_boolean(key, value) {
-    this.values[key] = Boolean(value)
-  }
+  get_boolean(key) { return Boolean(this.values[key]) }
+  get_string(key) { return String(this.values[key] ?? '') }
+  get_uint(key) { return Number(this.values[key] ?? 0) }
+  set_boolean(key, value) { this.values[key] = Boolean(value) }
 }
 
 function makeOrchestrator({
@@ -60,12 +53,8 @@ function waitFor(predicate, timeoutMs = 2000) {
   const startedAt = Date.now()
   return new Promise((resolve, reject) => {
     const check = () => {
-      if (predicate()) {
-        return resolve()
-      }
-      if (Date.now() - startedAt > timeoutMs) {
-        return reject(new Error('waitFor timed out'))
-      }
+      if (predicate()) return resolve()
+      if (Date.now() - startedAt > timeoutMs) return reject(new Error('waitFor timed out'))
       setTimeout(check, 5)
     }
     check()
@@ -90,11 +79,14 @@ test('orchestrator requires its runtime collaborators', () => {
   expectEqual(threw.message.includes('core'), true)
 })
 
-test('recording settings reach the recorder factory as named options', () => {
+test('recording settings reach the recorder factory and monitor is pinned at begin', () => {
   let received = null
   const recorder = new FakeRecorder()
-  const { orchestrator } = makeOrchestrator({
+  const output = new FakePaster()
+  output.monitorIndex = 2
+  const { orchestrator, overlay } = makeOrchestrator({
     recorder,
+    output,
     settings: new FakeSettings({ 'audio-quality': 'maximum' }),
     recorderFactory: options => {
       received = options
@@ -106,14 +98,16 @@ test('recording settings reach the recorder factory as named options', () => {
   expectEqual(received.sampleRate, 48000)
   expectEqual(received.minimumDurationMs, 600)
   expectEqual(received.recordingsDirectory, '/tmp/fake-recordings')
+  expectEqual(overlay.monitors, [2])
   orchestrator.cancel()
   orchestrator.destroy()
 })
 
-test('normal live voice input records, processes, persists, and delivers once', async () => {
+test('normal live voice input records, processes through refine stage, persists, and delivers once', async () => {
   const recording = { id: 'rec-1', path: '/tmp/rec-1.wav', durationMs: 4200, mimeType: 'audio/wav' }
   const { orchestrator, recorder, core, output, history, overlay, state } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) })
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
+    core: new FakeCore({ text: 'hello', refineStage: true })
   })
 
   orchestrator.begin()
@@ -130,7 +124,7 @@ test('normal live voice input records, processes, persists, and delivers once', 
   expectEqual(history.appends[0].transcribe.text, 'hello')
   expectEqual(history.discarded, [])
   expectEqual(overlay.resets, 1)
-  expectEqual(state.events.filter(event => event.state === 'idle').length, 1)
+  expectEqual(state.events.map(event => event.state), ['recording', 'transcribing', 'refining', 'outputting', 'idle'])
   orchestrator.destroy()
 })
 
@@ -167,7 +161,7 @@ test('history separates audio, transcription, refine, usage, and tracing fields'
     }
   ]
   const { orchestrator, history } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     core: new FakeCore({ text: 'refined text', trace })
   })
 
@@ -205,7 +199,7 @@ test('history separates audio, transcription, refine, usage, and tracing fields'
 test('clipboard-only delivery uses copying state without fallback notification', async () => {
   const recording = { id: 'rec-copy', path: '/tmp/rec-copy.wav', durationMs: 1000, mimeType: 'audio/wav' }
   const { orchestrator, state, notifier } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     settings: new FakeSettings({ 'auto-paste': false }),
     output: new FakePaster({ deliveryMode: 'clipboard' })
   })
@@ -213,14 +207,8 @@ test('clipboard-only delivery uses copying state without fallback notification',
   orchestrator.begin()
   await orchestrator.end()
 
-  expectEqual(
-    state.events.some(event => event.state === 'copying'),
-    true
-  )
-  expectEqual(
-    state.events.some(event => event.state === 'outputting'),
-    false
-  )
+  expectEqual(state.events.some(event => event.state === 'copying'), true)
+  expectEqual(state.events.some(event => event.state === 'outputting'), false)
   expectEqual(notifier.notifications, [])
   orchestrator.destroy()
 })
@@ -228,7 +216,7 @@ test('clipboard-only delivery uses copying state without fallback notification',
 test('target-window mismatch reports the actual clipboard fallback', async () => {
   const recording = { id: 'rec-focus', path: '/tmp/rec-focus.wav', durationMs: 1000, mimeType: 'audio/wav' }
   const { orchestrator, notifier } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     output: new FakePaster({ focusMismatch: true })
   })
 
@@ -252,7 +240,7 @@ test('paste shortcut failure reports a manual-copy fallback without processing f
     return { mode: 'copied', reason: 'paste-unavailable' }
   }
   const { orchestrator, history, notifier, state } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     output
   })
 
@@ -275,15 +263,15 @@ test('output target is captured before core processing starts', async () => {
   const order = []
   const core = new FakeCore()
   const originalRun = core.run.bind(core)
-  core.run = async (recordingArg, signal) => {
+  core.run = async (recordingArg, signal, onStage) => {
     order.push('core')
-    return await originalRun(recordingArg, signal)
+    return await originalRun(recordingArg, signal, onStage)
   }
   const output = new FakePaster()
   output.captureFocusedWindow = () => order.push('capture')
 
   const { orchestrator } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     core,
     output
   })
@@ -296,7 +284,7 @@ test('output target is captured before core processing starts', async () => {
 
 test('short tap returns to idle without processing, history, or notification', async () => {
   const { orchestrator, core, output, history, notifier, state } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeShortTap(210) })
+    recorder: new FakeRecorder({ recording: { kind: 'short-tap', durationMs: 210 } })
   })
 
   orchestrator.begin()
@@ -313,7 +301,7 @@ test('short tap returns to idle without processing, history, or notification', a
 test('capture failure is presented without creating history', async () => {
   const { orchestrator, history, notifier, state } = makeOrchestrator({
     recorder: new FakeRecorder({
-      recording: recordingOutcomeCaptureFailure(new Error('pw-record exited unexpectedly'))
+      recording: { kind: 'capture-failure', error: new Error('pw-record exited unexpectedly') }
     })
   })
 
@@ -331,7 +319,7 @@ test('processing failure persists raw diagnostics but presents category guidance
   const recording = { id: 'rec-auth', path: '/tmp/rec-auth.wav', durationMs: 3000, mimeType: 'audio/wav' }
   const error = Object.assign(new Error('HTTP 401: unauthorized token detail'), { category: 'authentication' })
   const { orchestrator, notifier, history } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     core: new FakeCore({ error })
   })
 
@@ -355,7 +343,7 @@ test('cancelled processing is quiet and does not persist', async () => {
   const recording = { id: 'rec-cancelled', path: '/tmp/rec-cancelled.wav', durationMs: 3000, mimeType: 'audio/wav' }
   const error = Object.assign(new Error('Request was cancelled'), { category: 'cancelled' })
   const { orchestrator, notifier, history, output } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     core: new FakeCore({ error })
   })
 
@@ -372,10 +360,10 @@ test('cancelled processing is quiet and does not persist', async () => {
 test('refine fallback remains a successful delivery with a soft warning', async () => {
   const recording = { id: 'rec-refine', path: '/tmp/rec-refine.wav', durationMs: 3000, mimeType: 'audio/wav' }
   const { orchestrator, history, notifier } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     core: new FakeCore({
       text: 'primary text',
-      warning: { type: 'refine-failed', provider: 'mimo', message: 'refine provider down' }
+      warning: { type: 'refine-failed', provider: 'openai-compatible', message: 'refine provider down' }
     })
   })
 
@@ -390,7 +378,7 @@ test('refine fallback remains a successful delivery with a soft warning', async 
 test('cancellation during processing aborts the attempt and deletes only live-owned audio', async () => {
   const recording = { id: 'rec-processing', path: '/tmp/rec-processing.wav', durationMs: 5000, mimeType: 'audio/wav' }
   const { orchestrator, core, history, output } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     core: new FakeCore({ delayMs: 50 })
   })
 
@@ -410,14 +398,14 @@ test('cancellation during processing aborts the attempt and deletes only live-ow
 
 test('cancel before stop yields no failure or history', async () => {
   const recorder = new FakeRecorder({
-    recording: recordingOutcomeOk({ id: 'rec-stop', path: '/tmp/rec-stop.wav', durationMs: 4000, mimeType: 'audio/wav' })
+    recording: okOutcome({ id: 'rec-stop', path: '/tmp/rec-stop.wav', durationMs: 4000, mimeType: 'audio/wav' })
   })
   const { orchestrator, history, notifier } = makeOrchestrator({ recorder })
 
   orchestrator.begin()
   const pending = orchestrator.end()
   orchestrator.cancel()
-  recorder.recording = recordingOutcomeCancelled()
+  recorder.recording = { kind: 'cancelled' }
   await pending
 
   expectEqual(history.appends, [])
@@ -428,7 +416,7 @@ test('cancel before stop yields no failure or history', async () => {
 test('double stop is idempotent', async () => {
   const recording = { id: 'rec-double', path: '/tmp/rec-double.wav', durationMs: 3000, mimeType: 'audio/wav' }
   const { orchestrator, recorder, core } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) })
+    recorder: new FakeRecorder({ recording: okOutcome(recording) })
   })
 
   orchestrator.begin()
@@ -444,7 +432,7 @@ test('private mode is snapshotted when the live run begins', async () => {
   const recording = { id: 'rec-private', path: '/tmp/rec-private.wav', durationMs: 3000, mimeType: 'audio/wav' }
   const settings = new FakeSettings({ 'private-mode': true })
   const { orchestrator, history, output, overlay } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     settings
   })
 
@@ -463,7 +451,7 @@ test('history owns a successful recording before output starts', async () => {
   const recording = { id: 'rec-owned', path: '/tmp/rec-owned.wav', durationMs: 3000, mimeType: 'audio/wav' }
   const output = new FakePaster({ delayMs: 1 })
   const { orchestrator, history, state } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     output
   })
 
@@ -484,7 +472,7 @@ test('history owns a successful recording before output starts', async () => {
 test('output failure does not create a second processing history row', async () => {
   const recording = { id: 'rec-output-error', path: '/tmp/rec-output-error.wav', durationMs: 3000, mimeType: 'audio/wav' }
   const { orchestrator, history, notifier } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     output: new FakePaster({ error: new Error('virtual keyboard unavailable') })
   })
 
@@ -501,7 +489,7 @@ test('output failure does not create a second processing history row', async () 
 test('destroy aborts processing and deletes live-owned recording only', async () => {
   const recording = { id: 'rec-destroy', path: '/tmp/rec-destroy.wav', durationMs: 1000, mimeType: 'audio/wav' }
   const { orchestrator, core, history } = makeOrchestrator({
-    recorder: new FakeRecorder({ recording: recordingOutcomeOk(recording) }),
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
     core: new FakeCore({ delayMs: 100 })
   })
 

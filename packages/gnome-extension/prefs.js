@@ -7,9 +7,6 @@ import { providers as providerRegistry } from './core/providers/registry.js'
 import { shouldOpenProcessingFirst } from './ui/prefs/model.js'
 import { buildGeneralPage, buildProcessingPage, buildRecordingPage } from './ui/prefs/pages.js'
 
-// Keep Adw imported before Gtk so GTK 4 is pinned in standalone GJS runs.
-void Adw
-
 export default class ToasPreferences extends ExtensionPreferences {
   fillPreferencesWindow(window) {
     const settings = this.getSettings()
@@ -23,7 +20,9 @@ export default class ToasPreferences extends ExtensionPreferences {
     window.search_enabled = false
 
     const generalPage = buildGeneralPage(settings)
-    const processingPage = buildProcessingPage(settings, providerRegistry)
+    const processingPage = buildProcessingPage(settings, providerRegistry, {
+      onToast: title => window.add_toast(new Adw.Toast({ title }))
+    })
     const recordingPage = buildRecordingPage(settings)
 
     window.add(generalPage)
