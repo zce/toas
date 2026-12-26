@@ -1,9 +1,9 @@
 // Cross-provider Processor behavior: shared status classification,
-// cancellation handling, and malformed-response errors.
+// cancellation handling, malformed-response errors, and wire contracts.
 
 import { doubaoProvider } from '../core/providers/doubao.js'
 import { mimoProvider } from '../core/providers/mimo.js'
-import { openaiCompatibleProvider, openaiProvider } from '../core/providers/openai.js'
+import { openaiCompatibleProvider } from '../core/providers/openai-compatible.js'
 import { qwenProvider } from '../core/providers/qwen.js'
 import { expectEqual, run, test } from './harness.js'
 
@@ -57,28 +57,18 @@ function processorCases(transport) {
       processor: createProcessor({
         provider: mimoProvider,
         providerValues: { endpoint: 'https://example.test/v1' },
-        values: { model: 'mimo-v2.6-flash' },
-        role: 'refine',
+        values: { model: 'mimo-v2.5-asr' },
         transport
       }),
-      input: { kind: 'text', text: 'hello' }
-    },
-    {
-      label: 'OpenAI',
-      processor: createProcessor({
-        provider: openaiProvider,
-        providerValues: { endpoint: 'https://example.test/v1' },
-        values: { model: 'gpt-4o-mini' },
-        transport
-      }),
-      input: { kind: 'text', text: 'hello' }
+      input: AUDIO
     },
     {
       label: 'OpenAI-compatible',
       processor: createProcessor({
         provider: openaiCompatibleProvider,
-        providerValues: { endpoint: 'https://example.test/v1' },
+        providerValues: { baseUrl: 'https://example.test/v1' },
         values: { model: 'custom-model' },
+        role: 'refine',
         transport
       }),
       input: { kind: 'text', text: 'hello' }
@@ -151,40 +141,7 @@ test('remote processors reject malformed JSON responses consistently', async () 
   }
 })
 
-test('MiMo Refine disables thinking by default and exposes provider overrides', async () => {
-  async function requestFor(values) {
-    let requestBody = null
-    const transport = {
-      async send(request) {
-        requestBody = JSON.parse(new TextDecoder().decode(request.body))
-        return {
-          status: 200,
-          headers: {},
-          body: encodeBody({ choices: [{ message: { content: 'refined' } }] })
-        }
-      }
-    }
-    const processor = createProcessor({
-      provider: mimoProvider,
-      providerValues: { endpoint: 'https://example.test/v1' },
-      values: { model: 'mimo-v2.6-flash', ...values },
-      role: 'refine',
-      transport
-    })
-    await processor.process({
-      input: { kind: 'text', text: 'hello' },
-      context: { text: '' },
-      instructions: '',
-      signal: null
-    })
-    return requestBody
-  }
-
-  expectEqual((await requestFor({})).thinking, { type: 'disabled' })
-  expectEqual(Object.hasOwn(await requestFor({ thinking: 'default' }), 'thinking'), false)
-})
-
-test('MiMo transcription does not receive Refine thinking settings', async () => {
+test('MiMo transcription sends audio with asr_options and no vendor thinking flag', async () => {
   let requestBody = null
   const transport = {
     async send(request) {
@@ -199,7 +156,7 @@ test('MiMo transcription does not receive Refine thinking settings', async () =>
   const processor = createProcessor({
     provider: mimoProvider,
     providerValues: { endpoint: 'https://example.test/v1' },
-    values: { model: 'mimo-v2.5-asr', thinking: 'off' },
+    values: { model: 'mimo-v2.5-asr', language: 'zh' },
     transport
   })
   await processor.process({
@@ -208,11 +165,12 @@ test('MiMo transcription does not receive Refine thinking settings', async () =>
     instructions: '',
     signal: null
   })
+  expectEqual(requestBody.asr_options, { language: 'zh' })
   expectEqual(Object.hasOwn(requestBody, 'thinking'), false)
 })
 
-test('OpenAI Refine disables reasoning only for models that support none', async () => {
-  async function requestFor(model, thinking = 'off') {
+test('OpenAI-compatible Refine omits reasoning_effort by default and sends reasoning_effort none when Off', async () => {
+  async function requestFor(reasoningEffort) {
     let requestBody = null
     const transport = {
       async send(request) {
@@ -224,13 +182,13 @@ test('OpenAI Refine disables reasoning only for models that support none', async
         }
       }
     }
-    const resolved = openaiProvider.resolve({
-      providerValues: { endpoint: 'https://example.test/v1' },
-      values: { model, thinking },
-      secretPresence: { key: true }
+    const processor = createProcessor({
+      provider: openaiCompatibleProvider,
+      providerValues: { baseUrl: 'https://example.test/v1' },
+      values: { model: 'gemma4', ...(reasoningEffort === undefined ? {} : { reasoningEffort }) },
+      role: 'refine',
+      transport
     })
-    expectEqual(resolved.issues, [])
-    const processor = openaiProvider.create(resolved.config, { key: 'secret' }, { transport })
     await processor.process({
       input: { kind: 'text', text: 'hello' },
       context: { text: '' },
@@ -240,71 +198,18 @@ test('OpenAI Refine disables reasoning only for models that support none', async
     return requestBody
   }
 
-  for (const model of [
-    'gpt-5.1',
-    'gpt-5.2',
-    'gpt-5.4',
-    'gpt-5.4-mini',
-    'gpt-5.4-nano',
-    'gpt-5.5',
-    'gpt-5.5-2026-04-23',
-    'gpt-5.6',
-    'gpt-5.6-sol',
-    'gpt-5.6-terra',
-    'gpt-5.6-luna',
-    'gpt-6.1-terra',
-    'gpt-6.1-terra-2026-06-01',
-    'gpt-6-sol',
-    'gpt-6-luna'
-  ]) {
-    expectEqual((await requestFor(model)).reasoning_effort, 'none', model)
-  }
-  for (const model of [
-    'gpt-5.4-pro',
-    'gpt-5.5-pro-2026-04-23',
-    'gpt-5.6-cyber',
-    'gpt-5.3-codex',
-    'gpt-6.1-sol',
-    'gpt-6-astra',
-    'gpt-4o-mini'
-  ]) {
-    expectEqual(Object.hasOwn(await requestFor(model), 'reasoning_effort'), false, model)
-  }
-  expectEqual(Object.hasOwn(await requestFor('gpt-5.5', 'default'), 'reasoning_effort'), false)
-})
+  const defaultBody = await requestFor()
+  expectEqual(defaultBody.model, 'gemma4')
+  expectEqual(defaultBody.stream, false)
+  expectEqual(Object.hasOwn(defaultBody, 'reasoning_effort'), false)
+  expectEqual(Object.hasOwn(defaultBody, 'thinking'), false)
 
-test('OpenAI-compatible Refine maps Off to reasoning_effort none', async () => {
-  async function requestFor(thinking) {
-    let requestBody = null
-    const transport = {
-      async send(request) {
-        requestBody = JSON.parse(new TextDecoder().decode(request.body))
-        return {
-          status: 200,
-          headers: {},
-          body: encodeBody({ choices: [{ message: { content: 'refined' } }] })
-        }
-      }
-    }
-    const resolved = openaiCompatibleProvider.resolve({
-      providerValues: { endpoint: 'https://example.test/v1' },
-      values: { model: 'custom-model', ...(thinking === undefined ? {} : { thinking }) },
-      secretPresence: { key: true }
-    })
-    expectEqual(resolved.issues, [])
-    const processor = openaiCompatibleProvider.create(resolved.config, { key: 'secret' }, { transport })
-    await processor.process({
-      input: { kind: 'text', text: 'hello' },
-      context: { text: '' },
-      instructions: '',
-      signal: null
-    })
-    return requestBody
-  }
+  const offBody = await requestFor('none')
+  expectEqual(offBody.reasoning_effort, 'none')
+  expectEqual(Object.hasOwn(offBody, 'thinking'), false)
 
-  expectEqual(Object.hasOwn(await requestFor(), 'reasoning_effort'), false)
-  expectEqual((await requestFor('off')).reasoning_effort, 'none')
-  expectEqual(Object.hasOwn(await requestFor('default'), 'reasoning_effort'), false)
+  const explicitDefaultBody = await requestFor('default')
+  expectEqual(Object.hasOwn(explicitDefaultBody, 'reasoning_effort'), false)
 })
 
 await run()

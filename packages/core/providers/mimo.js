@@ -1,13 +1,12 @@
-// MiMo Provider: one Chat Completions protocol for ASR and Refine.
+// MiMo Provider: audio transcription over the Chat Completions protocol.
 // This module must not import GNOME/GI libraries.
 
 import { processingError } from '../error.js'
 import { ChatCompletionsProcessor, extractContent, normalizeUsage } from './chat-completions.js'
 import { Provider } from './provider.js'
 
-// Input contract follows the selected processing role, not model naming.
+const DEFAULT_ENDPOINT = 'https://api.xiaomimimo.com/v1'
 const AUDIO_CAPABILITIES = { inputs: ['audio'], instructions: false, context: false }
-const TEXT_CAPABILITIES = { inputs: ['text'], instructions: true, context: true }
 
 class MimoProvider extends Provider {
   constructor() {
@@ -19,9 +18,9 @@ class MimoProvider extends Provider {
           {
             key: 'endpoint',
             type: 'url',
-            label: 'Service base URL',
+            label: 'Endpoint',
             required: true,
-            default: 'https://api.xiaomimimo.com/v1',
+            default: DEFAULT_ENDPOINT,
             env: ['TOAS_MIMO_ENDPOINT', 'MIMO_ENDPOINT']
           },
           {
@@ -33,56 +32,37 @@ class MimoProvider extends Provider {
           }
         ],
         selectionFields: [
-          {
-            key: 'model',
-            type: 'string',
-            label: 'Model',
-            required: true,
-            inputs: ['audio']
-          },
-          {
-            key: 'model',
-            type: 'string',
-            label: 'Model',
-            required: true,
-            inputs: ['text']
-          },
-          {
-            key: 'thinking',
-            type: 'string',
-            label: 'Thinking',
-            inputs: ['text'],
-            advanced: true,
-            choices: [
-              { value: 'off', label: 'Off' },
-              { value: 'default', label: 'Provider default' }
-            ]
-          },
-          { key: 'language', type: 'string', label: 'Language', inputs: ['audio'] }
+          { key: 'model', type: 'string', label: 'Model', required: true },
+          { key: 'language', type: 'string', label: 'Language' }
         ],
-        support: { inputs: ['audio', 'text'], instructions: true },
+        support: { inputs: ['audio'], instructions: false },
         defaults: {
-          audio: { model: 'mimo-v2.5-asr', language: 'auto' },
-          text: { model: 'mimo-v2.6-flash', thinking: 'off' }
+          audio: { model: 'mimo-v2.5-asr', language: 'auto' }
         }
       }
     })
   }
 
-  resolveSelection({ providerValues, values, role = 'primary' }) {
-    const input = role === 'refine' ? 'text' : 'audio'
+  resolveSelection({ providerValues, values }) {
+    const endpoint = providerValues.endpoint?.trim() || ''
+    const issues = []
+    if (endpoint && !endpoint.startsWith('https://')) {
+      issues.push({
+        path: 'providers.mimo.endpoint',
+        code: 'invalid',
+        message: 'MiMo endpoint must use https'
+      })
+    }
+
     return {
-      input,
+      input: 'audio',
       config: {
-        endpoint: providerValues.endpoint?.trim(),
+        endpoint,
         model: values.model?.trim() || '',
-        input,
-        ...(input === 'audio'
-          ? { language: values.language?.trim() || 'auto' }
-          : { thinking: values.thinking === 'default' ? 'default' : 'off' })
+        language: values.language?.trim() || 'auto'
       },
-      capabilities: input === 'audio' ? AUDIO_CAPABILITIES : TEXT_CAPABILITIES,
-      issues: []
+      capabilities: AUDIO_CAPABILITIES,
+      issues
     }
   }
 
@@ -94,21 +74,14 @@ class MimoProvider extends Provider {
 export const mimoProvider = new MimoProvider()
 
 class MimoProcessor extends ChatCompletionsProcessor {
-  constructor(provider, config, apiKey, runtime) {
-    super(provider, config, apiKey, runtime)
-  }
+  async process({ input, signal }) {
+    if (input.kind !== 'audio') {
+      throw processingError('configuration', 'MiMo processing requires audio input')
+    }
 
-  // One wire protocol, two message shapes: audio selections inline the
-  // recording as input_audio; text selections reuse the shared Refine
-  // prompt composition.
-  async process({ input, context, instructions, signal }) {
-    let messages
-
-    if (this._config.input === 'audio') {
-      if (input.kind !== 'audio') {
-        throw processingError('configuration', 'This MiMo selection requires audio input')
-      }
-      messages = [
+    const requestBody = {
+      model: this._config.model,
+      messages: [
         {
           role: 'user',
           content: [
@@ -118,32 +91,15 @@ class MimoProcessor extends ChatCompletionsProcessor {
             }
           ]
         }
-      ]
-    } else {
-      if (input.kind !== 'text') {
-        throw processingError('configuration', 'This MiMo selection requires text input')
-      }
-      messages = this._refineMessages({
-        transcript: input.text,
-        context,
-        instructions
-      })
-    }
-
-    const requestBody = {
-      model: this._config.model,
-      messages,
-      ...(this._config.input === 'text' && this._config.thinking === 'off'
-        ? { thinking: { type: 'disabled' } }
-        : {}),
-      ...(this._config.input === 'audio' ? { asr_options: { language: this._config.language ?? 'auto' } } : {}),
+      ],
+      asr_options: { language: this._config.language ?? 'auto' },
       stream: false
     }
 
     const data = await this._send(requestBody, signal)
     const text = extractContent(data)
     if (!text.trim()) {
-      throw processingError('no-text', this._config.input === 'audio' ? 'No speech was recognized' : 'MiMo text processing returned no text')
+      throw processingError('no-text', 'No speech was recognized')
     }
 
     return {

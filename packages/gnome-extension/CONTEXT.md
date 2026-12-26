@@ -33,11 +33,11 @@ The friendly user-facing label for saved voice-input results.
 _Avoid_: Recent voice inputs, session history
 
 **History item**:
-A saved voice-input result or processing attempt shown in history.
+A saved voice-input result shown in history.
 _Avoid_: Session
 
 **Private mode**:
-A persistent top-bar preference that suspends local retention for new voice inputs until explicitly disabled: no history records are written and each recording is deleted once processing finishes. Processing and output still run, and uploads are unchanged.
+A persistent preference in Preferences that suspends local retention for new voice inputs until explicitly disabled: no history records are written and each recording is deleted once processing finishes. Processing and output still run, and uploads are unchanged.
 _Avoid_: Incognito, Do not track
 
 **Private voice input**:
@@ -83,7 +83,7 @@ These names are used consistently across the code layout:
 - **Selection**: the Provider id, model identifier, and Provider-specific values chosen for one Processor. Model is a selection value, not a separate domain entity. Shared Provider-level values travel alongside a Selection as Provider values, not inside it.
 - **Resolved selection**: executable Provider configuration plus the explicit capabilities of one Selection.
 - **Processor**: one configured executor exposing a single `process` call.
-- **Config**: the persisted product configuration for primary processing and optional Refine.
+- **Config**: the persisted product configuration for transcription and optional Refine (projected onto the Core execution contract at runtime).
 - **Plan**: the ephemeral one- or two-Step execution derived from Config.
 - **Trace**: the safe per-call record of the physical Steps that actually ran.
 - **HttpTransport**: the Host-owned HTTP seam (`packages/gnome-extension/host/transport.js`); Providers never import Soup or `fetch`.

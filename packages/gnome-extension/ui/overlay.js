@@ -1,27 +1,24 @@
 const ERROR_HIDE_MS = 2400
 
-// Drives the injected view from voice-input states. A generation counter
-// invalidates stale error-hide timers when states change quickly.
+const STATE_LABELS = {
+  transcribing: 'Transcribing…',
+  refining: 'Refining…',
+  outputting: 'Inserting…',
+  copying: 'Copying…'
+}
+
+// Drives the overlay view from voice-input states; a generation counter
+// invalidates stale error auto-hide timers when states change quickly.
 export class ToasOverlayPresenter {
   constructor({ view, hideDelay = ERROR_HIDE_MS } = {}) {
     this._view = view
     this._hideDelay = hideDelay
     this._timer = null
     this._generation = 0
-    this._onCancelRequested = null
   }
 
   setOnCancelRequested(handler) {
-    this._onCancelRequested = handler
     this._view.setOnCancelRequested?.(handler)
-  }
-
-  replaceView(next) {
-    this._generation++
-    this._clearTimer()
-    this._view.destroy?.()
-    this._view = next
-    next.setOnCancelRequested?.(this._onCancelRequested)
   }
 
   setMonitor(monitorIndex) {
@@ -37,17 +34,13 @@ export class ToasOverlayPresenter {
     this._clearTimer()
 
     if (state === 'idle') {
-      // Keep the current visual mode intact until the fade finishes so the
-      // final frame cannot collapse before it disappears.
       this._view.hide()
       return
     }
 
-    const mode = visualModeFor(state)
+    const mode = state === 'recording' ? 'recording' : state === 'error' ? 'error' : Object.hasOwn(STATE_LABELS, state) ? 'busy' : 'hidden'
     const error = mode === 'error'
-    const label = STATE_LABELS[state] ?? ''
-
-    this._view.render(state, error ? message || 'Voice input failed' : label)
+    this._view.render(state, error ? message || 'Voice input failed' : STATE_LABELS[state] ?? '')
     this._view.setMode(mode)
     this._view.show()
 
@@ -55,9 +48,7 @@ export class ToasOverlayPresenter {
       const generation = this._generation
       this._timer = setTimeout(() => {
         this._timer = null
-        if (generation === this._generation) {
-          this._view.hide()
-        }
+        if (generation === this._generation) this._view.hide()
       }, this._hideDelay)
     }
   }
@@ -81,18 +72,4 @@ export class ToasOverlayPresenter {
       this._timer = null
     }
   }
-}
-
-const STATE_LABELS = {
-  transcribing: 'Transcribing…',
-  refining: 'Refining…',
-  outputting: 'Inserting…',
-  copying: 'Copying…'
-}
-
-function visualModeFor(state) {
-  if (state === 'recording') return 'recording'
-  if (state === 'error') return 'error'
-  if (Object.hasOwn(STATE_LABELS, state)) return 'busy'
-  return 'hidden'
 }

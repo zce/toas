@@ -9,14 +9,13 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import { formatDuration, formatRelativeTime, previewText } from '../host/history.js'
 import { resolvePanelPlacement } from './panel-placement.js'
 
-// Top-bar indicator: microphone button plus the history menu. Primary click
-// toggles recording, secondary click opens the menu.
+// Top-bar indicator: primary click toggles recording, secondary click opens the history menu.
 export class ToasIndicator extends PanelMenu.Button {
   static {
     GObject.registerClass(this)
   }
 
-  constructor({ onToggle, onClearHistory, onOpenPreferences, onListHistory, onCopySession, onRetrySession, onCanRetrySession, onPrivateModeChanged }) {
+  constructor({ onToggle, onClearHistory, onOpenPreferences, onListHistory, onCopySession, onRetrySession, onCanRetrySession }) {
     super(0.5, 'toas')
     this.name = 'toas-indicator'
     this.menu.actor.name = 'toas-menu'
@@ -29,10 +28,10 @@ export class ToasIndicator extends PanelMenu.Button {
     this._onCopySession = onCopySession
     this._onRetrySession = onRetrySession
     this._onCanRetrySession = onCanRetrySession
-    this._onPrivateModeChanged = onPrivateModeChanged
+    this._privateMode = false
+    this._recording = false
 
-    // PanelMenu's built-in gesture opens the menu for every click. Route
-    // mouse buttons explicitly so the primary action stays one click away.
+    // Route mouse buttons explicitly so primary click stays a direct toggle.
     this._clickGesture?.set_enabled(false)
 
     this._icon = new St.Icon({
@@ -41,12 +40,10 @@ export class ToasIndicator extends PanelMenu.Button {
     })
     this.add_child(this._icon)
 
-    const historyHeading = new PopupMenu.PopupMenuItem('Your words', {
-      reactive: false
-    })
-    historyHeading.name = 'toas-history-heading'
-    addMenuIcon(historyHeading, 'document-open-recent-symbolic')
-    this.menu.addMenuItem(historyHeading)
+    const heading = new PopupMenu.PopupMenuItem('Your words', { reactive: false })
+    heading.name = 'toas-history-heading'
+    addMenuIcon(heading, 'document-open-recent-symbolic')
+    this.menu.addMenuItem(heading)
 
     this._historySection = new PopupMenu.PopupMenuSection()
     this._historySection.actor.name = 'toas-history-results'
@@ -61,19 +58,6 @@ export class ToasIndicator extends PanelMenu.Button {
     scrollView.add_child(this._historySection.actor)
     scrollSection.actor.add_child(scrollView)
     this.menu.addMenuItem(scrollSection)
-
-    // Persisted preference: private voice inputs leave no local history and
-    // their recordings are deleted once processed.
-    this._privateModeItem = new PopupMenu.PopupSwitchMenuItem('Private mode', false, { reactive: true })
-    this._privateModeItem.name = 'toas-private-mode'
-    this._syncingPrivateMode = false
-    this._privateModeItem.connect('toggled', (_item, enabled) => {
-      if (!this._syncingPrivateMode) {
-        this._onPrivateModeChanged?.(enabled)
-      }
-    })
-    addMenuIcon(this._privateModeItem, 'security-medium-symbolic')
-    this.menu.addMenuItem(this._privateModeItem)
 
     this._clearHistoryItem = new PopupMenu.PopupMenuItem('Clear History')
     this._clearHistoryItem.name = 'toas-clear-history'
@@ -94,9 +78,7 @@ export class ToasIndicator extends PanelMenu.Button {
     this.menu.addMenuItem(settingsItem)
 
     this.menu.connect('open-state-changed', (_menu, open) => {
-      if (open) {
-        this._refreshHistory()
-      }
+      if (open) this._refreshHistory()
     })
 
     this.render('idle')
@@ -113,114 +95,65 @@ export class ToasIndicator extends PanelMenu.Button {
   }
 
   _applyPanelPlacement({ box, index }) {
-    if (!this.container) {
-      return
-    }
-
     const container = this.container
-    const parent = container.get_parent()
-    if (parent) {
-      parent.remove_child(container)
-    }
-
-    const boxes = {
-      left: Main.panel._leftBox,
-      center: Main.panel._centerBox,
-      right: Main.panel._rightBox
-    }
-    const target = boxes[box] ?? boxes.right
-    if (!target) {
-      return
-    }
-
-    target.insert_child_at_index(container, index)
-  }
-
-  _onButtonPress(event) {
-    const button = event.get_button()
-
-    if (button === Clutter.BUTTON_PRIMARY) {
-      this.menu.close()
-      this._onToggle?.()
-      return Clutter.EVENT_STOP
-    }
-
-    if (button === Clutter.BUTTON_SECONDARY) {
-      this.menu.toggle()
-      return Clutter.EVENT_STOP
-    }
-
-    return Clutter.EVENT_PROPAGATE
+    if (!container) return
+    container.get_parent()?.remove_child(container)
+    const boxes = { left: Main.panel._leftBox, center: Main.panel._centerBox, right: Main.panel._rightBox }
+    ;(boxes[box] ?? boxes.right)?.insert_child_at_index(container, index)
   }
 
   vfunc_event(event) {
     const type = event.type()
-
     if (type === Clutter.EventType.BUTTON_PRESS) {
-      return this._onButtonPress(event)
+      const button = event.get_button()
+      if (button === Clutter.BUTTON_PRIMARY) {
+        this.menu.close()
+        this._onToggle?.()
+        return Clutter.EVENT_STOP
+      }
+      if (button === Clutter.BUTTON_SECONDARY) {
+        this.menu.toggle()
+        return Clutter.EVENT_STOP
+      }
+      return Clutter.EVENT_PROPAGATE
     }
-
     if (type === Clutter.EventType.TOUCH_BEGIN) {
       this.menu.toggle()
       return Clutter.EVENT_STOP
     }
-
-    // St.Widget does not implement the event vfunc in GNOME 50, so
-    // propagating must be expressed directly instead of calling super.
     return Clutter.EVENT_PROPAGATE
   }
 
   render(state) {
-    const recording = state === 'recording'
-
-    this._icon.icon_name = recording ? 'media-record-symbolic' : 'audio-input-microphone-symbolic'
-
-    if (recording) {
-      this.add_style_class_name('toas-recording')
-    } else {
-      this.remove_style_class_name('toas-recording')
-    }
-
-    // Accessibility: make the state legible without vision.
-    this._icon.set_accessible_name?.(this._accessibleIconName(recording))
-
+    this._recording = state === 'recording'
+    this._icon.icon_name = this._recording ? 'media-record-symbolic' : 'audio-input-microphone-symbolic'
+    if (this._recording) this.add_style_class_name('toas-recording')
+    else this.remove_style_class_name('toas-recording')
+    this._syncAccessibleName()
     this._clearHistoryItem.setSensitive(state === 'idle' || state === 'error')
   }
 
   setPrivateMode(enabled) {
-    const active = Boolean(enabled)
-    if (this._privateModeItem.state !== active) {
-      // Programmatic updates must not echo back through onPrivateModeChanged.
-      this._syncingPrivateMode = true
-      try {
-        this._privateModeItem.setToggleState(active)
-      } finally {
-        this._syncingPrivateMode = false
-      }
-    }
-
-    if (active) {
-      this.add_style_class_name('toas-private')
-    } else {
-      this.remove_style_class_name('toas-private')
-    }
+    this._privateMode = Boolean(enabled)
+    if (this._privateMode) this.add_style_class_name('toas-private')
+    else this.remove_style_class_name('toas-private')
+    this._syncAccessibleName()
   }
 
-  _accessibleIconName(recording) {
-    if (recording) {
-      return this._privateModeItem.state ? 'Recording private voice input' : 'Recording voice input'
-    }
-    return this._privateModeItem.state ? 'Voice input, private mode on' : 'Voice input'
+  _syncAccessibleName() {
+    const label = this._recording
+      ? (this._privateMode ? 'Recording private voice input' : 'Recording voice input')
+      : (this._privateMode ? 'Voice input, private mode on' : 'Voice input')
+    this._icon.set_accessible_name?.(label)
   }
 
   _refreshHistory() {
     this._historySection.removeAll()
     const entries = this._onListHistory?.() ?? []
-
     if (entries.length === 0) {
-      const emptyItem = new PopupMenu.PopupMenuItem('Nothing here yet. Say something.', { reactive: false })
-      emptyItem.name = 'toas-history-empty'
-      this._historySection.addMenuItem(emptyItem)
+      const empty = new PopupMenu.PopupMenuItem('Nothing here yet. Say something.', { reactive: false })
+      empty.name = 'toas-history-empty'
+      this._historySection.addMenuItem(empty)
       return
     }
 
@@ -228,52 +161,36 @@ export class ToasIndicator extends PanelMenu.Button {
       const item = new PopupMenu.PopupBaseMenuItem({ reactive: false })
       item.name = 'toas-history-row'
       const textColumn = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL, x_expand: true })
-      const preview = new St.Label({
-        text: previewText(entry),
-        style_class: 'toas-history-preview',
-        x_expand: true
-      })
+      const preview = new St.Label({ text: previewText(entry), style_class: 'toas-history-preview', x_expand: true })
       preview.get_clutter_text().set_ellipsize(Pango.EllipsizeMode.END)
       preview.get_clutter_text().set_single_line_mode(true)
-      const meta = new St.Label({
+      textColumn.add_child(preview)
+      textColumn.add_child(new St.Label({
         text: `${formatRelativeTime(entry.time)} · ${formatDuration(entry.audio?.durationMs)}`,
         style_class: 'toas-history-meta'
-      })
-      textColumn.add_child(preview)
-      textColumn.add_child(meta)
+      }))
       item.add_child(textColumn)
 
       if (entry.status === 'error' && this._onCanRetrySession?.(entry)) {
         item.add_child(historyActionButton('view-refresh-symbolic', 'Try again', () => this._onRetrySession?.(entry)))
       }
-
       item.add_child(historyActionButton('edit-copy-symbolic', 'Copy text', () => this._onCopySession?.(entry)))
-
       this._historySection.addMenuItem(item)
     }
   }
 
   destroy() {
-    this._onToggle = null
-    this._onClearHistory = null
-    this._onOpenPreferences = null
-    this._onListHistory = null
-    this._onCopySession = null
-    this._onRetrySession = null
-    this._onCanRetrySession = null
-    this._onPrivateModeChanged = null
+    this._onToggle = this._onClearHistory = this._onOpenPreferences = this._onListHistory = null
+    this._onCopySession = this._onRetrySession = this._onCanRetrySession = null
     super.destroy()
   }
 }
 
 function addMenuIcon(item, iconName) {
-  const icon = new St.Icon({
-    icon_name: iconName,
-    style_class: 'toas-menu-icon',
-    y_align: Clutter.ActorAlign.CENTER
-  })
-  item.insert_child_at_index(icon, 0)
-  return icon
+  item.insert_child_at_index(
+    new St.Icon({ icon_name: iconName, style_class: 'toas-menu-icon', y_align: Clutter.ActorAlign.CENTER }),
+    0
+  )
 }
 
 function historyActionButton(iconName, accessibleName, onClicked) {
@@ -282,10 +199,7 @@ function historyActionButton(iconName, accessibleName, onClicked) {
     style_class: 'icon-button toas-history-action',
     accessible_name: accessibleName,
     can_focus: true,
-    child: new St.Icon({
-      icon_name: iconName,
-      style_class: 'toas-history-action-icon'
-    })
+    child: new St.Icon({ icon_name: iconName, style_class: 'toas-history-action-icon' })
   })
   button.connect('clicked', onClicked)
   return button

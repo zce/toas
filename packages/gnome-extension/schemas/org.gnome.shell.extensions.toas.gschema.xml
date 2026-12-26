@@ -70,10 +70,6 @@
       <default>'tap'</default>
       <summary>Stop recording sound style</summary>
     </key>
-    <key name="experimental-matrix-hud" type="b">
-      <default>false</default>
-      <summary>Use the experimental matrix HUD instead of the standard overlay</summary>
-    </key>
 
     <key name="auto-paste" type="b">
       <default>true</default>
@@ -101,12 +97,11 @@
       </description>
     </key>
 
-    <!-- Generic product Config. Provider-specific non-secret values and
-         selection values live inside this JSON document. -->
+    <!-- Product processing configuration (JSON): Transcription and optional Refine. -->
     <key name="processing-config" type="s">
       <default>'{}'</default>
       <summary>Processing configuration</summary>
-      <description>Primary, optional Refine, and Provider configuration</description>
+      <description>Transcription and optional Refine configuration</description>
     </key>
 
     <!-- Provider credentials. Keys follow providers/&lt;provider-id&gt;/&lt;field-key&gt;.

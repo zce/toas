@@ -1,5 +1,31 @@
 import { processingError } from '../error.js'
 
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+export function encodeJson(value) {
+  return encoder.encode(JSON.stringify(value))
+}
+
+export function decodeJson(bytes) {
+  if (!bytes?.length) {
+    throw processingError('invalid-response', 'The service returned an empty body')
+  }
+  try {
+    return JSON.parse(decoder.decode(bytes))
+  } catch {
+    throw processingError('invalid-response', 'The service returned invalid JSON')
+  }
+}
+
+export function tryDecodeJson(bytes) {
+  try {
+    return bytes?.length ? JSON.parse(decoder.decode(bytes)) : null
+  } catch {
+    return null
+  }
+}
+
 // The Refine system prompt defines only the shared protocol. User Instructions
 // own the transformation itself.
 const REFINE_SYSTEM_PROMPT = `Apply the user's instructions to the transcript.
@@ -7,80 +33,57 @@ Use context only as reference.
 Return only the result, without commentary or placeholders.`
 
 // Provider base template: manifest-driven required-field validation,
-// manifest-level discovery, secret validation before
-// Processor creation, and the shared Refine prompt composition. Subclasses
-// supply selection-specific resolution and Processor construction.
+// discovery checks, secret validation before Processor creation, and
+// shared Refine prompt composition.
 export class Provider {
   constructor({ id, manifest }) {
     this.id = id
     this.manifest = manifest
   }
 
-  // Pure resolution: merges required-field issues with selection issues.
   // Returns capabilities even when issues exist so Preferences can inspect
   // an incomplete selection.
   resolve({ providerValues = {}, values = {}, secretPresence = {}, role = 'primary' } = {}) {
     const resolved = this.resolveSelection({ providerValues, values, role })
     const issues = [
-      ...this.requiredIssues({
-        providerValues,
-        values,
-        secretPresence,
-        input: resolved.input ?? null
-      }),
+      ...this.requiredIssues({ providerValues, values, secretPresence, input: resolved.input ?? null }),
       ...(resolved.issues || [])
     ]
-
-    if (issues.length > 0) {
-      return {
-        config: null,
-        capabilities: resolved.capabilities ?? null,
-        issues
-      }
-    }
-
-    return { config: resolved.config, capabilities: resolved.capabilities, issues: [] }
+    return issues.length > 0
+      ? { config: null, capabilities: resolved.capabilities ?? null, issues }
+      : { config: resolved.config, capabilities: resolved.capabilities, issues: [] }
   }
 
   requiredIssues({ providerValues = {}, values = {}, secretPresence = {}, input = null } = {}) {
     const issues = []
+    const label = this.manifest.label
 
     for (const field of this.manifest.fields || []) {
-      if (!field.required) {
-        continue
-      }
+      if (!field.required) continue
       const present = field.type === 'secret' ? Boolean(secretPresence[field.key]) : hasValue(providerValues[field.key])
       if (!present) {
-        issues.push(requiredIssue(`providers.${this.id}.${field.key}`, `${this.manifest.label} ${requirementName(field.label)} is required`))
+        issues.push({ path: `providers.${this.id}.${field.key}`, code: 'required', message: `${label} ${requirementName(field.label)} is required` })
       }
     }
 
-    // Selection fields may repeat per input scope (e.g. one model field for
-    // audio and another for text); only the scope matching the resolved
-    // input is enforced.
     const requiredByKey = new Map()
     for (const field of this.manifest.selectionFields || []) {
-      if (!field.required) {
-        continue
-      }
-      const fields = requiredByKey.get(field.key) ?? []
-      fields.push(field)
-      requiredByKey.set(field.key, fields)
+      if (!field.required) continue
+      const list = requiredByKey.get(field.key) ?? []
+      list.push(field)
+      requiredByKey.set(field.key, list)
     }
 
+    const supported = this.manifest.support?.inputs || []
     for (const [key, fields] of requiredByKey) {
-      if (!requiredForInput(fields, input, this.manifest.support?.inputs || [])) {
-        continue
-      }
-      if (!hasValue(values[key])) {
-        issues.push(requiredIssue(`values.${key}`, `${this.manifest.label} ${requirementName(fields[0].label)} is required`))
+      if (requiredForInput(fields, input, supported) && !hasValue(values[key])) {
+        issues.push({ path: `values.${key}`, code: 'required', message: `${label} ${requirementName(fields[0].label)} is required` })
       }
     }
 
     return issues
   }
 
-  // Manifest-level discovery: an upper bound, not effective capability.
   supports(input, { instructions = false } = {}) {
     const support = this.manifest.support
     return Boolean(support?.inputs?.includes(input) && (!instructions || support.instructions))
@@ -88,39 +91,26 @@ export class Provider {
 
   create(config, secrets = {}, runtime) {
     for (const field of this.manifest.fields || []) {
-      if (field.type !== 'secret' || !field.required || secrets[field.key]) {
-        continue
+      if (field.type === 'secret' && field.required && !secrets[field.key]) {
+        throw processingError('configuration', `${this.manifest.label} ${requirementName(field.label)} is required to create a processor`)
       }
-      throw processingError('configuration', `${this.manifest.label} ${requirementName(field.label)} is required to create a processor`)
     }
     return this.createProcessor(config, secrets, runtime)
   }
 
-  // Context is one toas-level reference-text contract. Providers decide only
-  // how that reference text maps to a documented native protocol capability.
   contextText(context) {
     return typeof context?.text === 'string' ? context.text : ''
   }
 
-  // Composes the Refine prompt: a lightweight default task (system) plus
-  // optional user-owned instructions and context, then the transcript. Tags
-  // are structural hints, not an escaping boundary.
   composeRefinePrompt({ transcript, context = { text: '' }, instructions = '' }) {
     const sections = []
     const contextText = this.contextText(context)
 
-    if (instructions?.trim()) {
-      sections.push(taggedSection('instructions', instructions))
-    }
-    if (contextText.trim()) {
-      sections.push(taggedSection('context', contextText))
-    }
-    sections.push(taggedSection('transcript', transcript))
+    if (instructions?.trim()) sections.push(`<instructions>\n${instructions}\n</instructions>`)
+    if (contextText.trim()) sections.push(`<context>\n${contextText}\n</context>`)
+    sections.push(`<transcript>\n${transcript}\n</transcript>`)
 
-    return {
-      systemPrompt: REFINE_SYSTEM_PROMPT,
-      userPrompt: sections.join('\n\n')
-    }
+    return { systemPrompt: REFINE_SYSTEM_PROMPT, userPrompt: sections.join('\n\n') }
   }
 
   resolveSelection() {
@@ -132,43 +122,26 @@ export class Provider {
   }
 }
 
-function taggedSection(name, content) {
-  return `<${name}>\n${content}\n</${name}>`
-}
-
-// Whether required selection fields apply: with a resolved input only the
-// matching scope counts; without one, universal fields apply and scoped
-// fields count only when they cover every supported input.
 function requiredForInput(fields, input, supportedInputs) {
   if (input) {
     return fields.some(field => !field.inputs || field.inputs.includes(input))
   }
-
   if (fields.some(field => !field.inputs)) {
     return true
   }
   if (supportedInputs.length === 0) {
     return false
   }
-
-  const coveredInputs = new Set(fields.flatMap(field => field.inputs || []))
-  return supportedInputs.every(supported => coveredInputs.has(supported))
+  const covered = new Set(fields.flatMap(field => field.inputs || []))
+  return supportedInputs.every(supported => covered.has(supported))
 }
 
-// Uppercase initialisms ("ASR", "API") keep their casing; other labels are
-// lowercased for natural sentence flow.
 function requirementName(label) {
   const value = String(label ?? '')
-  if (/^[A-Z]{2,}(?:\s|$)/.test(value)) {
-    return value
-  }
+  if (/^[A-Z]{2,}(?:\s|$)/.test(value)) return value
   return value ? `${value[0].toLowerCase()}${value.slice(1)}` : 'value'
 }
 
 function hasValue(value) {
-  return typeof value === 'string' ? Boolean(value.trim()) : value !== null && value !== undefined
-}
-
-function requiredIssue(path, message) {
-  return { path, code: 'required', message }
+  return typeof value === 'string' ? Boolean(value.trim()) : value != null
 }

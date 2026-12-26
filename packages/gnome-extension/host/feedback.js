@@ -1,6 +1,5 @@
-// Small presentation mapping from existing runtime error semantics to user-facing copy.
-// Raw Provider/transport messages stay in logs and persisted diagnostics; normal UI
-// consumes only these stable summaries and next actions.
+// Maps processing error categories to stable user-facing copy without
+// exposing raw Provider or transport details.
 
 const PRESENTATIONS = {
   'no-text': {
@@ -49,39 +48,16 @@ const PRESENTATIONS = {
   }
 }
 
-// Returns null for cancellations (they are quiet by design) and falls back
-// to a generic presentation for unknown categories.
 export function presentFailure(error, stage = null) {
-  const category = presentationCategory(error, stage)
-  if (category === 'cancelled') {
-    return null
-  }
+  const category = error?.category
+    ?? (stage === 'recording' || error?.stage === 'recording' ? 'recording' : null)
+    ?? (stage === 'configuration' || error?.stage === 'configuration' ? 'configuration' : null)
+    ?? 'unknown'
 
-  return (
-    PRESENTATIONS[category] ?? {
-      summary: 'Voice input failed',
-      guidance: 'Try once more; if it keeps failing, check your provider settings and connection.'
-    }
-  )
-}
+  if (category === 'cancelled') return null
 
-function presentationCategory(error, stage) {
-  if (error?.category) {
-    return error.category
+  return PRESENTATIONS[category] ?? {
+    summary: 'Voice input failed',
+    guidance: 'Try once more; if it keeps failing, check your provider settings and connection.'
   }
-  if (stage === 'recording' || error?.stage === 'recording') {
-    return 'recording'
-  }
-  if (stage === 'configuration' || error?.stage === 'configuration') {
-    return 'configuration'
-  }
-
-  // Older retained entries predate persisted categories and only carry the
-  // original stage/message. Match the exact message emitted by that old
-  // no-text path rather than inferring semantics from arbitrary provider text.
-  if (error?.message === 'No speech was recognized') {
-    return 'no-text'
-  }
-
-  return 'unknown'
 }

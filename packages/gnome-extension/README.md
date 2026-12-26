@@ -36,9 +36,8 @@ record -> transcribe -> optional refine -> focused application
 ```
 
 The extension lives in the GNOME top bar. Hold the default `Ctrl+Shift+Space`, speak,
-and release the modifiers. The standard overlay shows a waveform and processing-stage labels. An optional
-experimental overlay uses a dot-matrix waveform and processing indicator instead,
-without opening another application.
+and release the modifiers. A compact dot-matrix overlay shows live voice activity and
+processing status without opening another application.
 
 ## Cloud Intelligence, Local Lightness
 
@@ -68,7 +67,7 @@ and only to providers that support it.
 Voice input text and retained recordings are kept locally for history and retry, bounded
 by your retention settings and removable from the top-bar menu.
 
-For a zero-retention tier, turn on **Private mode** from the top-bar menu. New voice inputs
+For a zero-retention tier, turn on **Private mode** in Preferences (**General → Local History**). New voice inputs
 are transcribed, refined, and inserted as usual, but nothing is written to history and each
 recording is deleted as soon as processing finishes — including recordings from failed
 attempts, which are not retained for retry while Private mode is on.
@@ -96,7 +95,7 @@ from Preferences.
 The optional Refine stage can remove filler, fix punctuation, and repair broken speech
 according to the instructions you configure, without changing the transcription path itself.
 
-If Refine fails, the **On refine failure** setting decides whether `toas` falls back to the
+If Refine fails, the **If refine fails** setting decides whether `toas` falls back to the
 transcription result or fails the voice input.
 
 ### Output that respects your target
@@ -117,7 +116,7 @@ the result stays on the clipboard instead of being inserted into another window.
 | Display server  | Wayland                            |
 | Audio capture   | `pw-record` from PipeWire          |
 | Transcription   | Qwen (recommended), Doubao, MiMo  |
-| Optional Refine | MiMo, OpenAI, or OpenAI-compatible |
+| Optional Refine | Any OpenAI-compatible Chat Completions endpoint |
 
 ## Install
 
@@ -185,7 +184,8 @@ model    = qwen-audio-3.1-asr-flash
 The Model field accepts any model ID, while each Provider uses one fixed API contract.
 For Qwen, that contract is synchronous Audio-ASR HTTP (the `input_audio`
 envelope). Models using other protocols are not supported by that Provider.
-An endpoint override is available for advanced configurations.
+Optional Language (MiMo) and Endpoint overrides live under Transcription's
+**Advanced** section.
 
 Doubao with `volc.bigasr.auc_turbo` (BigASR Flash) and MiMo with
 `mimo-v2.5-asr` are also supported for transcription.
@@ -203,17 +203,22 @@ never receive it.
 
 ### Refine
 
-Refine is optional and currently runs as a separate text-processing step after transcription.
+Refine is optional and runs as a separate text-processing step after transcription over any
+OpenAI-compatible Chat Completions endpoint (for example OpenAI, Ollama, OpenRouter,
+DeepSeek, vLLM, or MiMo).
 
-Supported Refine providers are:
+Enable **Refine** in Preferences and configure the **Base URL**, **API key**, **Model**,
+and your own **Instructions** (**Reasoning** and **If refine fails** live under Refine's
+**Advanced** section).
 
-- MiMo
-- OpenAI
-- OpenAI-compatible endpoints
+### Optimize with AI
 
-Configure the provider, model, API key, and your own Refine instructions in Preferences.
+At the bottom of **Processing**, **Optimize with AI** opens a dialog that lets you copy
+a self-contained optimization prompt for either **Context** or **Refine Instructions**,
+including your recent local history without any API keys, endpoints, or file paths, ready
+to paste into an external AI assistant.
 
-The **On refine failure** setting controls what happens when Refine fails:
+The **If refine fails** setting controls what happens when Refine fails:
 
 - **Use transcription** — continue with the transcription result.
 - **Fail voice input** — treat the entire voice input as failed.
@@ -254,9 +259,9 @@ indicator in the center area also shifts the clock by half the indicator width.
 Recording, processing, and insertion failures show the error in the overlay and send a
 desktop notification with a next action.
 
-If Refine fails, behavior follows the configured **On refine failure** policy.
+If Refine fails, behavior follows the configured **If refine fails** policy.
 
-The standard overlay's close button or the experimental overlay's capsule cancels a live voice input.
+Hovering and clicking the overlay capsule cancels a live voice input.
 
 If the original target window is unavailable or focus changes during processing,
 the result stays on the clipboard with a notice.
@@ -295,9 +300,9 @@ was captured.
 Recent voice inputs are listed directly in the top-bar menu. Each row has a copy action;
 failed voice inputs also offer retry while their recording is still retained.
 
-Retry reprocesses the stored recording and appends a linked attempt without pasting.
+Retry reprocesses the stored recording and updates the history entry in place without pasting.
 
-The **Private mode** switch above the list suspends retention for new voice inputs.
+The **Private mode** switch in Preferences (**General → Local History**) suspends retention for new voice inputs.
 Existing history stays visible and `Clear History` keeps working while it is on.
 
 History is stored under:
@@ -308,8 +313,8 @@ ${XDG_STATE_HOME:-~/.local/state}/toas/
   recordings/*.wav
 ```
 
-`History entries` defaults to 30 and limits saved voice inputs. Retry attempts stay attached
-to their original voice input and do not consume additional history slots. `Saved recordings`
+`History entries` defaults to 30 and limits saved voice inputs. Retries update the existing
+entry in place and do not consume additional history slots. `Saved recordings`
 defaults to 20 and limits retained WAV files. Set `Saved recordings` to 0 to keep text history
 without retaining completed audio. Recording duration and sample-rate metadata remain even
 when the WAV file is no longer retained.
@@ -375,45 +380,25 @@ Doubao supports Context through the native corpus field and is available for
 transcription only. Its normal silence business code (`20000003`) counts as
 no recognized speech in the Connection Test.
 
-### MiMo transcription and Refine
+### MiMo transcription
 
-MiMo uses the same Chat Completions API for both roles, with independent
-editable model fields and defaults:
+MiMo is supported for audio transcription over its Chat Completions `input_audio` contract,
+with the editable default model `mimo-v2.5-asr` and optional `Language` parameter (`auto`
+by default).
 
-```text
-Transcription: mimo-v2.5-asr
-Refine:        mimo-v2.6-flash
-```
+MiMo defaults to the pay-as-you-go API base URL `https://api.xiaomimimo.com/v1`. If using
+Token Plan, set the **Endpoint** under Transcription's **Advanced** section to
+`https://token-plan-cn.xiaomimimo.com/v1`. Existing saved Endpoint overrides are preserved.
 
-The primary role supplies audio; the Refine role supplies text. The selected
-model ID does not determine the request shape. Choose a compatible model for
-each role, as the service may reject an unsupported ID or modality.
+### OpenAI-compatible Refine
 
-MiMo defaults to the pay-as-you-go API base URL
-`https://api.xiaomimimo.com/v1`. If using Token Plan, set the advanced Endpoint
-to `https://token-plan-cn.xiaomimimo.com/v1` explicitly. Existing saved
-Endpoint overrides are preserved.
+Refine uses one standard OpenAI-compatible Chat Completions contract (`POST <base>/chat/completions`,
+`stream: false`) with a user-configured **Base URL** (`http://` or `https://`), **API key**,
+and **Model**.
 
-The Refine stage supports configurable Instructions and Context. Toas disables thinking by default for MiMo and supported native OpenAI models.
-Generic OpenAI-compatible endpoints keep **Provider default** because their reasoning
-extensions vary; choose **Off** under **Advanced** when the endpoint supports
-`reasoning_effort: "none"`.
-
-### OpenAI and OpenAI-compatible Refine
-
-OpenAI and OpenAI-compatible providers are text-only in `toas` and are used for Refine,
-not transcription.
-
-The official OpenAI provider defaults to:
-
-```text
-gpt-4o-mini
-```
-
-The OpenAI-compatible provider accepts a user-configured service base URL and model ID
-using the Chat Completions wire contract. Its optional **Off** setting uses the OpenAI-style
-`reasoning_effort: "none"` extension; endpoints with a different or unsupported control
-should keep **Provider default**.
+The **Reasoning** setting defaults to **Provider default** (omitting `reasoning_effort` for
+broad compatibility). Choose **Off** to send the standard `reasoning_effort: "none"` parameter
+on models and endpoints that support disabling reasoning.
 
 ### Refine behavior
 

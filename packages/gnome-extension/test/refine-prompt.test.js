@@ -1,8 +1,7 @@
 // Refine prompt composition: system/user role separation and
 // verbatim user content.
 
-import { mimoProvider } from '../core/providers/mimo.js'
-import { openaiCompatibleProvider } from '../core/providers/openai.js'
+import { openaiCompatibleProvider } from '../core/providers/openai-compatible.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 const INSTRUCTIONS = 'Make this concise.\nKeep technical details.'
@@ -93,10 +92,6 @@ test('OpenAI-compatible maps Provider Refine semantics to system and user messag
   expectEqual(await sentMessages(openaiCompatibleProvider, 'custom-model-id'), expectedMessages(openaiCompatibleProvider))
 })
 
-test('MiMo text maps the same inherited Refine semantics to system and user messages', async () => {
-  expectEqual(await sentMessages(mimoProvider, 'mimo-v2.6-flash'), expectedMessages(mimoProvider))
-})
-
 function composePrompt(provider) {
   return provider.composeRefinePrompt({
     transcript: TRANSCRIPT,
@@ -115,7 +110,7 @@ function expectedMessages(provider) {
 
 async function sentMessages(provider, model) {
   const resolved = provider.resolve({
-    providerValues: { endpoint: 'https://example.test/v1' },
+    providerValues: { baseUrl: 'https://example.test/v1' },
     values: { model },
     secretPresence: { key: true },
     role: 'refine'

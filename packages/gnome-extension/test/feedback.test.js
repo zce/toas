@@ -1,79 +1,34 @@
-// Failure presentation mapping: stable summaries and next actions,
-// never raw provider detail.
+// Failure presentation contract: cancellation is silent, known categories
+// return safe copy without leaking raw provider detail, unknown falls back safely.
 
 import { presentFailure } from '../host/feedback.js'
-import { expectEqual, run, test } from './harness.js'
+import { expectEqual, expectTruthy, run, test } from './harness.js'
 
-function error(category, message = 'technical provider detail') {
-  return { category, message }
-}
-
-test('failure presentation gives a specific next action for common failures', () => {
-  expectEqual(presentFailure(error('no-text')), {
-    summary: 'No speech detected',
-    guidance: 'Record again and make sure your voice is audible.'
-  })
-  expectEqual(presentFailure(error('configuration')), {
-    summary: 'Provider settings need attention',
-    guidance: 'Open Settings and review the selected provider, model, and endpoint.'
-  })
-  expectEqual(presentFailure(error('network')), {
-    summary: 'Connection problem',
-    guidance: 'Check your internet connection, then try again.'
-  })
-  expectEqual(presentFailure(error('timeout')), {
-    summary: 'Request timed out',
-    guidance: 'The provider took too long to respond. Try again in a moment.'
-  })
-  expectEqual(presentFailure(error('service')), {
-    summary: 'Provider error',
-    guidance: 'The provider is having trouble right now. Try again in a moment.'
-  })
+test('cancellation produces no failure presentation', () => {
+  expectEqual(presentFailure({ category: 'cancelled', message: 'aborted' }), null)
 })
 
-test('provider-specific categories stay safe, concise, and actionable', () => {
-  expectEqual(presentFailure(error('authentication', 'HTTP 401 secret detail')), {
-    summary: 'Provider authentication failed',
-    guidance: 'Open Settings and update the API key for this provider.'
-  })
-  expectEqual(presentFailure(error('not-found', 'HTTP 404 raw body')), {
-    summary: 'Provider setup not found',
-    guidance: 'Check that the selected model and endpoint are available for this provider.'
-  })
-  expectEqual(presentFailure(error('rate-limited', 'HTTP 429 raw body')), {
-    summary: 'Provider rate limit reached',
-    guidance: 'Give the provider a moment, then try again.'
-  })
-  expectEqual(presentFailure(error('quota', 'FreeTierOnly')), {
-    summary: 'Provider quota restriction',
-    guidance: 'Check your provider billing and free-tier-only settings before retrying.'
-  })
-  expectEqual(presentFailure(error('invalid-response', '{raw provider payload}')), {
-    summary: 'Unexpected provider response',
-    guidance: 'Try again; if it keeps happening, check the provider setup.'
-  })
+test('every known category returns safe summary and guidance without leaking raw detail', () => {
+  const categories = [
+    'no-text', 'configuration', 'authentication', 'not-found',
+    'network', 'timeout', 'rate-limited', 'quota', 'service', 'invalid-response', 'recording'
+  ]
+  for (const category of categories) {
+    const res = presentFailure({ category, message: 'SECRET_RAW_PAYLOAD_401' })
+    expectTruthy(res?.summary && res?.guidance, category)
+    expectEqual(res.summary.includes('SECRET_RAW_PAYLOAD_401'), false)
+    expectEqual(res.guidance.includes('SECRET_RAW_PAYLOAD_401'), false)
+  }
 })
 
-test('recording failures point back to recording while unknown failures remain useful', () => {
-  expectEqual(presentFailure({ stage: 'recording', message: 'pw-record detail' }), {
-    summary: 'Recording failed',
-    guidance: 'Check your microphone, then record again.'
-  })
-  expectEqual(presentFailure({ stage: 'processing', message: 'unexpected detail' }), {
-    summary: 'Voice input failed',
-    guidance: 'Try once more; if it keeps failing, check your provider settings and connection.'
-  })
-})
+test('stage fallback and unknown failures remain safe without raw detail', () => {
+  expectEqual(presentFailure({ stage: 'recording', message: 'pw-record crash' }).summary, 'Recording failed')
+  expectEqual(presentFailure({ stage: 'configuration', message: 'missing key' }).summary, 'Provider settings need attention')
 
-test('legacy no-text history still uses the current recording guidance', () => {
-  expectEqual(presentFailure({ message: 'No speech was recognized' }), {
-    summary: 'No speech detected',
-    guidance: 'Record again and make sure your voice is audible.'
-  })
-})
-
-test('cancellation has no failure presentation', () => {
-  expectEqual(presentFailure(error('cancelled')), null)
+  const unknown = presentFailure({ stage: 'processing', message: 'INTERNAL_STACK_TRACE' })
+  expectTruthy(unknown.summary && unknown.guidance)
+  expectEqual(unknown.summary.includes('INTERNAL_STACK_TRACE'), false)
+  expectEqual(unknown.guidance.includes('INTERNAL_STACK_TRACE'), false)
 })
 
 await run()

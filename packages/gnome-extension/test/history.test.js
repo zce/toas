@@ -1,0 +1,216 @@
+// HistoryStore persistence, 0600 permissions, retention pruning, in-place
+// retry updates, and formatting helpers.
+import Gio from 'gi://Gio'
+import GLib from 'gi://GLib'
+
+import {
+  formatDuration,
+  formatRelativeTime,
+  HistoryStore,
+  previewText,
+  readRecentHistory
+} from '../host/history.js'
+import { expectEqual, expectTruthy, run, test } from './harness.js'
+
+const tmpRoot = GLib.dir_make_tmp('toas-history-test-XXXXXX')
+GLib.setenv('XDG_STATE_HOME', tmpRoot, true)
+
+class FakeSettings {
+  constructor(values = {}) {
+    this.values = { 'history-limit': 30, 'recording-limit': 20, ...values }
+    this.handlers = new Map()
+    this.nextId = 1
+  }
+
+  get_uint(key) { return Number(this.values[key] ?? 0) }
+
+  set_uint(key, value) {
+    this.values[key] = Number(value)
+    for (const { signal, callback } of this.handlers.values()) {
+      if (signal === 'changed' || signal === `changed::${key}`) callback(this, key)
+    }
+  }
+
+  connect(signal, callback) {
+    const id = this.nextId++
+    this.handlers.set(id, { signal, callback })
+    return id
+  }
+
+  disconnect(id) { this.handlers.delete(id) }
+}
+
+function fileMode(path) {
+  const info = Gio.File.new_for_path(path).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null)
+  return info.get_attribute_uint32('unix::mode') & 0o777
+}
+
+function makeRecording(store, name) {
+  const path = GLib.build_filenamev([store.recordingsDirectory, name])
+  GLib.file_set_contents(path, 'wav-bytes')
+  return path
+}
+
+function entry(id, { status = 'ok', text = `text-${id}`, audioFile = null, refine = null } = {}) {
+  const item = {
+    id,
+    time: '2026-06-01T12:00:00.000Z',
+    status,
+    transcribe: status === 'ok'
+      ? { provider: 'qwen', model: 'qwen-audio-3.1-asr-flash', text }
+      : { error: { code: 'network', message: 'raw socket error' } }
+  }
+  if (audioFile) item.audio = { file: audioFile, durationMs: 2500, sampleRate: 16000 }
+  if (text) item.text = text
+  if (refine) item.refine = refine
+  return item
+}
+
+test('formatRelativeTime covers seconds, minutes, hours, days, and invalid dates', () => {
+  const now = Date.parse('2026-06-01T12:00:00.000Z')
+  expectEqual(formatRelativeTime('2026-06-01T11:59:30.000Z', now), 'just now')
+  expectEqual(formatRelativeTime('2026-06-01T11:45:00.000Z', now), '15 min ago')
+  expectEqual(formatRelativeTime('2026-06-01T09:00:00.000Z', now), '3 h ago')
+  expectEqual(formatRelativeTime('2026-05-30T12:00:00.000Z', now), '2 d ago')
+  expectEqual(formatRelativeTime('not-a-date', now), '')
+})
+
+test('formatDuration renders seconds and minutes', () => {
+  expectEqual(formatDuration(0), '0s')
+  expectEqual(formatDuration(4400), '4s')
+  expectEqual(formatDuration(65000), '1m 5s')
+  expectEqual(formatDuration(undefined), '0s')
+})
+
+test('previewText collapses whitespace, truncates long lines, and summarizes failures safely', () => {
+  expectEqual(previewText({ text: '  hello\n\tworld  ' }), 'hello world')
+
+  const long = 'a'.repeat(80)
+  const truncated = previewText({ text: long })
+  expectEqual(truncated.length, 60)
+  expectEqual(truncated.endsWith('…'), true)
+
+  expectEqual(previewText({ text: '' }), '(no text)')
+  const failed = previewText({
+    status: 'error',
+    transcribe: { error: { code: 'authentication', message: 'HTTP 401 secret-detail' } }
+  })
+  expectEqual(failed, 'Provider authentication failed')
+  expectEqual(failed.includes('secret-detail'), false)
+})
+
+test('append, list, and update preserve 0600 permissions and update entries in place', () => {
+  const settings = new FakeSettings()
+  const store = new HistoryStore(settings)
+  store.clear()
+
+  const wav1 = makeRecording(store, 'rec-1.wav')
+  const wav2 = makeRecording(store, 'rec-2.wav')
+  store.append(entry('id-1', { text: 'first', audioFile: 'rec-1.wav' }))
+  store.append(entry('id-2', { status: 'error', text: '', audioFile: 'rec-2.wav' }))
+
+  expectEqual(fileMode(store._historyPath), 0o600)
+  expectEqual(store.list().map(item => item.id), ['id-2', 'id-1'])
+  expectEqual(store.list({ limit: 1 }).map(item => item.id), ['id-2'])
+
+  // In-place retry success keeps id & audio while replacing status/text/refine.
+  const updated = store.update('id-2', {
+    time: '2026-06-01T12:05:00.000Z',
+    status: 'ok',
+    text: 'retried result',
+    transcribe: { provider: 'qwen', text: 'raw result' },
+    refine: { provider: 'openai-compatible', text: 'retried result' }
+  })
+  expectEqual(fileMode(store._historyPath), 0o600)
+  expectEqual(updated.id, 'id-2')
+  expectEqual(updated.audio.file, 'rec-2.wav')
+  expectEqual(updated.text, 'retried result')
+  expectEqual(updated.refine.text, 'retried result')
+  expectEqual(store.readEntries().length, 2)
+
+  // In-place retry failure clears stale text & refine while keeping audio.
+  const failed = store.update('id-2', {
+    time: '2026-06-01T12:06:00.000Z',
+    status: 'error',
+    transcribe: { error: { code: 'timeout', message: 'timed out' } }
+  })
+  expectEqual(failed.status, 'error')
+  expectEqual(Object.hasOwn(failed, 'text'), false)
+  expectEqual(Object.hasOwn(failed, 'refine'), false)
+  expectEqual(failed.audio.file, 'rec-2.wav')
+  expectEqual(store.update('missing-id', { status: 'ok', transcribe: {} }), null)
+  expectEqual(GLib.file_test(wav1, GLib.FileTest.EXISTS), true)
+  expectEqual(GLib.file_test(wav2, GLib.FileTest.EXISTS), true)
+
+  store.clear()
+  store.destroy()
+})
+
+test('history-limit and recording-limit prune entries and WAVs while keeping 0600 permissions', () => {
+  const settings = new FakeSettings({ 'history-limit': 3, 'recording-limit': 2 })
+  const store = new HistoryStore(settings)
+  store.clear()
+
+  const files = ['a.wav', 'b.wav', 'c.wav', 'd.wav'].map(name => makeRecording(store, name))
+  store.append(entry('a', { audioFile: 'a.wav' }))
+  store.append(entry('b', { audioFile: 'b.wav' }))
+  store.append(entry('c', { audioFile: 'c.wav' }))
+  store.append(entry('d', { audioFile: 'd.wav' }))
+
+  expectEqual(fileMode(store._historyPath), 0o600)
+  const listed = store.list()
+  expectEqual(listed.map(item => item.id), ['d', 'c', 'b'])
+
+  // 'a' dropped completely; 'b' keeps text/metadata but loses its WAV file; 'c' and 'd' retain WAVs.
+  expectEqual(GLib.file_test(files[0], GLib.FileTest.EXISTS), false)
+  expectEqual(GLib.file_test(files[1], GLib.FileTest.EXISTS), false)
+  expectEqual(GLib.file_test(files[2], GLib.FileTest.EXISTS), true)
+  expectEqual(GLib.file_test(files[3], GLib.FileTest.EXISTS), true)
+  expectEqual(Object.hasOwn(listed[2].audio, 'file'), false)
+  expectEqual(listed[2].audio.durationMs, 2500)
+  expectEqual(store.resolveAudio(listed[2]), { available: false, path: null })
+  expectEqual(store.resolveAudio(listed[0]).available, true)
+
+  // Live setting reduction prunes immediately and preserves 0600 mode.
+  settings.set_uint('history-limit', 1)
+  expectEqual(store.list().map(item => item.id), ['d'])
+  expectEqual(GLib.file_test(files[2], GLib.FileTest.EXISTS), false)
+  expectEqual(fileMode(store._historyPath), 0o600)
+
+  const removed = store.clear()
+  expectEqual(removed, 1)
+  expectEqual(store.list(), [])
+  expectEqual(store.readEntries(), [])
+  expectEqual(fileMode(store._historyPath), 0o600)
+  expectEqual(GLib.file_test(files[3], GLib.FileTest.EXISTS), false)
+  store.destroy()
+})
+
+test('startup skips malformed JSONL lines and removes orphaned recordings', () => {
+  const settings = new FakeSettings()
+  const setup = new HistoryStore(settings)
+  setup.clear()
+
+  const keptWav = makeRecording(setup, 'kept.wav')
+  const orphanWav = makeRecording(setup, 'orphan.wav')
+  const historyPath = setup._historyPath
+  GLib.file_set_contents(
+    historyPath,
+    `${JSON.stringify(entry('kept', { audioFile: 'kept.wav' }))}\n{corrupt json\n\n`
+  )
+  setup.destroy()
+
+  const reopened = new HistoryStore(settings)
+  expectEqual(reopened.list().map(item => item.id), ['kept'])
+  expectEqual(GLib.file_test(keptWav, GLib.FileTest.EXISTS), true)
+  expectEqual(GLib.file_test(orphanWav, GLib.FileTest.EXISTS), false)
+
+  // readRecentHistory reads newest-first without creating a HistoryStore.
+  expectEqual(readRecentHistory(10, historyPath).map(item => item.id), ['kept'])
+  expectEqual(readRecentHistory(10, `${tmpRoot}/does-not-exist.jsonl`), [])
+
+  reopened.clear()
+  reopened.destroy()
+})
+
+await run()

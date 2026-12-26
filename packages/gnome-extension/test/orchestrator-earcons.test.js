@@ -2,7 +2,6 @@
 // must remain correct when they are enabled, disabled, or interrupted.
 import GLib from 'gi://GLib'
 
-import { recordingOutcomeOk } from '../host/audio.js'
 import { ToasOrchestrator } from '../host/orchestrator.js'
 import {
   FakeHistory,
@@ -23,7 +22,7 @@ const recording = {
 
 class CueRecorder extends FakeRecorder {
   constructor() {
-    super({ recording: recordingOutcomeOk(recording) })
+    super({ recording: { kind: 'ok', recording } })
     this.mutes = []
     this.unmutes = 0
     this.stopDeferred = null
