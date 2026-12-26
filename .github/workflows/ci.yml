@@ -39,3 +39,27 @@ jobs:
       - name: Run release checks
         working-directory: packages/gnome-extension
         run: ./test/release-check.sh
+
+  opencode-plugin:
+    name: OpenCode plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Build plugin bundle
+        working-directory: packages/opencode-plugin
+        run: bun run build
+
+      - name: Check bundle is up to date
+        run: git diff --exit-code -- packages/opencode-plugin/init.js
+
+      - name: Run plugin tests
+        working-directory: packages/opencode-plugin
+        run: bun test
