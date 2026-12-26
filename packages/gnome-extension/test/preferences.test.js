@@ -8,6 +8,7 @@ import { normalizeProcessingConfig, toCoreConfig } from '../host/config.js'
 import {
   buildOptimizationPrompt,
   CONTEXT_PLACEHOLDER,
+  describeOptimizationDialog,
   envPlaceholder,
   evaluateProcessingState,
   INSTRUCTIONS_PLACEHOLDER,
@@ -85,29 +86,38 @@ test('evaluateProcessingState summarizes Transcription and Refine Advanced state
 
   const def = evaluate({ secrets })
   expectEqual(def.transcriptionAdvanced.hasEndpoint, true)
-  expectEqual(def.transcriptionAdvanced.subtitle, 'qwen-audio-3.1-asr-flash')
+  expectEqual(def.transcriptionAdvanced.subtitle, '')
   expectEqual(def.refineAdvanced.subtitle, '')
 
   const env = evaluate({
     secrets,
     envLookup: () => ({ name: 'TOAS_QWEN_ENDPOINT', value: 'https://env.example.test' })
   })
-  expectEqual(env.transcriptionAdvanced.subtitle, 'qwen-audio-3.1-asr-flash · Using TOAS_QWEN_ENDPOINT')
+  expectEqual(env.transcriptionAdvanced.subtitle, 'Using TOAS_QWEN_ENDPOINT')
 
   const customConfig = normalizeProcessingConfig({}, providers)
   customConfig.transcription.providers.qwen.endpoint = 'https://custom.example.test/gen'
   customConfig.refine.reasoningEffort = 'none'
   customConfig.refine.onError = 'abort'
   const custom = evaluate({ config: customConfig, secrets })
-  expectEqual(custom.transcriptionAdvanced.subtitle, 'qwen-audio-3.1-asr-flash · Custom endpoint')
+  expectEqual(custom.transcriptionAdvanced.subtitle, 'Custom endpoint')
   expectEqual(custom.refineAdvanced.subtitle, 'Reasoning off · Fail on error')
 
-  const mimoConfig = normalizeProcessingConfig({ transcription: { provider: 'mimo', providers: { mimo: { model: 'mimo-v2.5-asr', language: 'zh' } } } }, providers)
+  const mimoConfig = normalizeProcessingConfig({
+    transcription: { provider: 'mimo', providers: { mimo: { model: 'mimo-v2.5-asr', language: 'zh', endpoint: 'https://token-plan-cn.xiaomimimo.com/v1' } } }
+  }, providers)
   const mimo = evaluate({ config: mimoConfig, secrets: { [secretKey('mimo', 'key')]: 'secret' } })
-  expectEqual(mimo.transcriptionAdvanced.subtitle, 'mimo-v2.5-asr · zh')
+  expectEqual(mimo.transcriptionAdvanced.subtitle, 'zh · Custom endpoint')
+})
 
-  const missingModel = normalizeProcessingConfig({ transcription: { provider: 'qwen', providers: { qwen: { model: '' } } } }, providers)
-  expectEqual(evaluate({ config: missingModel, secrets }).transcriptionAdvanced.subtitle, 'Model required')
+test('describeOptimizationDialog reports history counts and privacy guarantee accurately', () => {
+  expectTruthy(describeOptimizationDialog([]).includes('no local history yet'))
+  expectTruthy(describeOptimizationDialog([{ status: 'ok', text: 'hello' }]).includes('1 recent local voice input '))
+  expectTruthy(describeOptimizationDialog([
+    { status: 'ok', text: 'a' },
+    { status: 'error', transcribe: { error: { code: 'network' } } },
+    { status: 'ok', text: 'b' }
+  ]).includes('2 recent local voice inputs'))
 })
 
 test('envPlaceholder and multiline placeholders provide actionable examples', () => {

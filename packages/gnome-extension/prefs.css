@@ -33,11 +33,6 @@
   margin-top: 10px;
 }
 
-.toas-multiline-footer {
-  border-top: 1px solid alpha(currentColor, 0.08);
-  padding: 6px 10px 6px 12px;
-}
-
 /* Compact preference editors do not need scroll-edge shadows. */
 .toas-multiline-row scrolledwindow undershoot,
 .toas-multiline-row scrolledwindow overshoot {

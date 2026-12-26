@@ -195,7 +195,6 @@ export function buildTextAreaRow({
   placeholder = '',
   minHeight = 220,
   maxHeight = 440,
-  footer = null,
   onChanged = null,
   bindSettings = null
 }) {
@@ -241,27 +240,6 @@ export function buildTextAreaRow({
     box.append(overlay)
   } else {
     box.append(scroller)
-  }
-
-  if (footer) {
-    const bar = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 12 })
-    bar.add_css_class('toas-multiline-footer')
-
-    const hint = new Gtk.Label({ label: footer.hint, xalign: 0, hexpand: true, wrap: true })
-    hint.add_css_class('caption')
-    hint.add_css_class('dimmed')
-
-    const button = new Gtk.Button({
-      valign: Gtk.Align.CENTER,
-      tooltip_text: footer.tooltip ?? '',
-      child: new Adw.ButtonContent({ icon_name: 'edit-copy-symbolic', label: footer.buttonLabel })
-    })
-    button.add_css_class('flat')
-    button.connect('clicked', footer.onClicked)
-
-    bar.append(hint)
-    bar.append(button)
-    box.append(bar)
   }
 
   if (bindSettings) {

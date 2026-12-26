@@ -181,11 +181,11 @@ provider = qwen
 model    = qwen-audio-3.1-asr-flash
 ```
 
-The Model, optional Language (MiMo), and Endpoint override live under Transcription's
-**Advanced** section, with the active model summarized on the collapsed row.
 The Model field accepts any model ID, while each Provider uses one fixed API contract.
 For Qwen, that contract is synchronous Audio-ASR HTTP (the `input_audio`
 envelope). Models using other protocols are not supported by that Provider.
+Optional Language (MiMo) and Endpoint overrides live under Transcription's
+**Advanced** section.
 
 Doubao with `volc.bigasr.auc_turbo` (BigASR Flash) and MiMo with
 `mimo-v2.5-asr` are also supported for transcription.
@@ -201,10 +201,6 @@ that may help processing.
 Providers that support Context receive the text verbatim. Providers without Context support
 never receive it.
 
-Use **Copy prompt** directly beneath the Context editor to copy a self-contained optimization
-prompt containing your current Context and recent local history (without secrets or file
-paths), ready to paste into any AI assistant.
-
 ### Refine
 
 Refine is optional and runs as a separate text-processing step after transcription over any
@@ -213,9 +209,14 @@ DeepSeek, vLLM, or MiMo).
 
 Enable **Refine** in Preferences and configure the **Base URL**, **API key**, **Model**,
 and your own **Instructions** (**Reasoning** and **If refine fails** live under Refine's
-**Advanced** section). Use **Copy prompt** beneath the Instructions editor to copy a
-prompt comparing your recent raw and refined outputs so an AI assistant can help tighten
-your Instructions.
+**Advanced** section).
+
+### Optimize with AI
+
+At the bottom of **Processing**, **Optimize with AI** opens a dialog that lets you copy
+a self-contained optimization prompt for either **Context** or **Refine Instructions**,
+including your recent local history without any API keys, endpoints, or file paths, ready
+to paste into an external AI assistant.
 
 The **If refine fails** setting controls what happens when Refine fails:
 

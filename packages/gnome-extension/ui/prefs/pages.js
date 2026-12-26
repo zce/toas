@@ -1,5 +1,5 @@
 // Libadwaita Preferences pages: General (local behavior & retention) and
-// Processing (Transcription, Context, and optional Refine).
+// Processing (Transcription, Context, optional Refine, and AI prompt export).
 
 import Adw from 'gi://Adw'
 import Gdk from 'gi://Gdk'
@@ -25,6 +25,7 @@ import {
   buildOptimizationPrompt,
   CONTEXT_PLACEHOLDER,
   CUE_OPTIONS,
+  describeOptimizationDialog,
   evaluateProcessingState,
   INSTRUCTIONS_PLACEHOLDER,
   normalizeEndpointOverride,
@@ -135,10 +136,9 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
 
   let lastState = null
 
-  const copyOptimizationPrompt = target => {
+  const copyOptimizationPrompt = (target, history = readRecentHistory(30)) => {
     const providerId = config.transcription.provider
     const providerLabel = providers.get(providerId)?.manifest?.label ?? providerId
-    const history = readRecentHistory(30)
     const prompt = buildOptimizationPrompt({
       target,
       context: settings.get_string('context'),
@@ -153,6 +153,51 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
     const hasSamples = history.some(entry => entry?.status === 'ok')
     const label = target === 'refine' ? 'Refine Instructions' : 'Context'
     onToast?.(hasSamples ? `Copied optimization prompt for ${label}` : `Copied optimization prompt for ${label} (no local history yet)`)
+  }
+
+  const buildOptimizeDialog = () => {
+    const history = readRecentHistory(30)
+    const dialog = new Adw.Dialog({ title: 'Optimize with AI', content_width: 460 })
+    const toolbar = new Adw.ToolbarView()
+    toolbar.add_top_bar(new Adw.HeaderBar())
+
+    const dialogPage = new Adw.PreferencesPage()
+    const group = new Adw.PreferencesGroup({ description: describeOptimizationDialog(history) })
+
+    const addPromptRow = ({ title, subtitle, target, sensitive = true }) => {
+      const button = new Gtk.Button({
+        valign: Gtk.Align.CENTER,
+        sensitive,
+        child: new Adw.ButtonContent({ icon_name: 'edit-copy-symbolic', label: 'Copy' })
+      })
+      button.connect('clicked', () => {
+        copyOptimizationPrompt(target, history)
+        dialog.close()
+      })
+      const row = new Adw.ActionRow({ title, subtitle, sensitive, use_markup: false })
+      row.add_suffix(button)
+      row.activatable_widget = button
+      group.add(row)
+    }
+
+    addPromptRow({
+      title: 'Context',
+      subtitle: 'Spot missing terms, names, or phrasing to improve recognition.',
+      target: 'context'
+    })
+    addPromptRow({
+      title: 'Refine Instructions',
+      subtitle: config.refine.enabled
+        ? 'Compare raw and refined outputs to tighten rewrite rules.'
+        : 'Enable Refine to optimize Refine Instructions.',
+      target: 'refine',
+      sensitive: Boolean(config.refine.enabled)
+    })
+
+    dialogPage.add(group)
+    toolbar.set_content(dialogPage)
+    dialog.set_child(toolbar)
+    return dialog
   }
 
   const transcriptionGroup = new Adw.PreferencesGroup({ title: 'Transcription' })
@@ -210,10 +255,27 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       }).row)
     }
 
+    const selectionFields = provider?.manifest?.selectionFields || []
+    const modelField = selectionFields.find(field => field.key === 'model')
+    if (modelField) {
+      const defaultModel = String(provider.manifest.defaults?.audio?.[modelField.key] ?? '')
+      transcriptionDetailRows.push(buildEntryRow({
+        title: modelField.label,
+        text: String(entry[modelField.key] ?? defaultModel),
+        placeholder: defaultModel,
+        onChanged: text => {
+          entry[modelField.key] = text
+          saveConfig()
+          onEdited()
+        }
+      }))
+    }
+
     transcriptionDetailRows.push(connection.row)
 
     const advancedRows = []
-    for (const field of provider?.manifest?.selectionFields || []) {
+    for (const field of selectionFields) {
+      if (field.key === 'model') continue
       const defaultValue = String(provider.manifest.defaults?.audio?.[field.key] ?? '')
       advancedRows.push(buildEntryRow({
         title: field.label,
@@ -260,13 +322,7 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
     placeholder: CONTEXT_PLACEHOLDER,
     minHeight: 220,
     maxHeight: 440,
-    bindSettings: { settings, key: 'context' },
-    footer: {
-      hint: 'Improve with an AI assistant using recent history',
-      buttonLabel: 'Copy prompt',
-      tooltip: 'Copy a prompt containing your Context and recent local history for any AI assistant',
-      onClicked: () => copyOptimizationPrompt('context')
-    }
+    bindSettings: { settings, key: 'context' }
   }))
 
   const refineGroup = new Adw.PreferencesGroup({
@@ -352,12 +408,6 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       placeholder: INSTRUCTIONS_PLACEHOLDER,
       minHeight: 260,
       maxHeight: 520,
-      footer: {
-        hint: 'Improve with an AI assistant comparing raw & refined history',
-        buttonLabel: 'Copy prompt',
-        tooltip: 'Copy a prompt containing your Instructions and recent raw/refined history for any AI assistant',
-        onClicked: () => copyOptimizationPrompt('refine')
-      },
       onChanged: text => {
         config.refine.instructions = text
         saveConfig()
@@ -388,6 +438,17 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
 
   addAll(refineGroup, [refineToggle, ...refineDetailRows, securityNote])
 
+  const optimizeGroup = new Adw.PreferencesGroup()
+  const optimizeRow = new Adw.ActionRow({
+    title: 'Optimize with AI',
+    subtitle: 'Copy your settings and recent local history for an external AI assistant.',
+    activatable: true,
+    use_markup: false
+  })
+  optimizeRow.add_suffix(new Gtk.Image({ icon_name: 'go-next-symbolic' }))
+  optimizeRow.connect('activated', () => buildOptimizeDialog().present(optimizeRow))
+  optimizeGroup.add(optimizeRow)
+
   refreshMeta = () => {
     const coreConfig = toCoreConfig(config, providers, { resolveEnv: true })
     const secrets = snapshotProviderSecrets(settings, providers)
@@ -417,6 +478,6 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   syncRefineVisibility()
   refreshMeta()
 
-  addAll(page, [transcriptionGroup, contextGroup, refineGroup])
+  addAll(page, [transcriptionGroup, contextGroup, refineGroup, optimizeGroup])
   return page
 }

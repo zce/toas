@@ -69,6 +69,14 @@ export function shouldOpenProcessingFirst(settings, providers) {
   return !primaryReady(settings, providers)
 }
 
+export function describeOptimizationDialog(history = []) {
+  const count = countUsableHistory(history)
+  if (count > 0) {
+    return `Nothing is sent automatically. Copies a prompt with your current settings and ${count} recent local voice ${count === 1 ? 'input' : 'inputs'} (no API keys or endpoints).`
+  }
+  return 'Nothing is sent automatically. Copies a prompt with your current settings (no local history yet; no API keys or endpoints).'
+}
+
 export function evaluateProcessingState({ config, coreConfig, secrets, providers, envLookup = activeEnvVar }) {
   const primary = inspectSelection({
     providers,
@@ -182,6 +190,18 @@ export function buildOptimizationPrompt({
   return sections.join('\n\n')
 }
 
+function countUsableHistory(entries = [], maxItems = 30) {
+  let count = 0
+  for (const entry of entries || []) {
+    if (entry?.status !== 'ok') continue
+    const raw = String(entry.transcribe?.text ?? entry.text ?? '').trim()
+    const refined = String(entry.refine?.text ?? '').trim()
+    if (!raw && !refined) continue
+    if (++count >= maxItems) break
+  }
+  return count
+}
+
 function formatHistorySamples(entries = [], maxItems = 30) {
   const lines = []
   for (const entry of entries || []) {
@@ -227,8 +247,7 @@ function describeBanner(primary, refine, refineConfig, refineLabel) {
 
 function describeTranscriptionAdvanced(config, provider, envLookup) {
   const entry = config.transcription?.providers?.[provider?.id] || {}
-  const model = String(entry.model ?? '').trim()
-  const parts = [model || 'Model required']
+  const parts = []
 
   const hasLanguage = Boolean(provider?.manifest?.selectionFields?.some(field => field.key === 'language'))
   const language = String(entry.language ?? '').trim()
