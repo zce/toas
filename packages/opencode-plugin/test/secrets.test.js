@@ -63,7 +63,13 @@ describe("secret key mapping", () => {
 
   test("lists all Core secret fields", () => {
     const fields = secretFieldsFor(providers);
-    expect(fields.length).toBe(5);
+    expect(fields.length).toBe(4);
+    expect(fields.map((field) => field.providerId).sort()).toEqual([
+      "doubao",
+      "mimo",
+      "openai-compatible",
+      "qwen",
+    ]);
     for (const field of fields) {
       expect(field.coreKey).toBe("providers/" + field.providerId + "/" + field.fieldKey);
       expect(field.storageKey).toMatch(/^[A-Za-z0-9._-]{1,128}$/);
@@ -76,7 +82,7 @@ describe("SecretStore", () => {
     const fake = createFakeSecrets({
       initial: {
         "providers.qwen.key": "  sk-stored  ",
-        "providers.openai.key": "sk-openai",
+        "providers.openai-compatible.key": "sk-refine",
       },
     });
     const store = new SecretStore({ secrets: fake, providers });
@@ -85,7 +91,7 @@ describe("SecretStore", () => {
     expect(store.isLoaded()).toBe(true);
     const snapshot = store.snapshot();
     expect(snapshot["providers/qwen/key"]).toBe("sk-stored");
-    expect(snapshot["providers/openai/key"]).toBe("sk-openai");
+    expect(snapshot["providers/openai-compatible/key"]).toBe("sk-refine");
     expect(store.has("qwen", "key")).toBe(true);
     expect(store.has("doubao", "key")).toBe(false);
     expect(fake.calls.every(([method]) => method === "get")).toBe(true);

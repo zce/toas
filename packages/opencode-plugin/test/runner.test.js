@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { providers } from "../../core/providers/registry.js";
-import { normalizeProcessingConfig, snapshotProcessingConfig } from "../src/config.js";
+import { snapshotProcessingConfig } from "../src/config.js";
 import { createProcessorRunner } from "../src/runner.js";
 import { AttemptSignal } from "../src/signal.js";
 import { jsonBytes, makeWav } from "./helpers.js";
@@ -20,7 +20,7 @@ function createFakeTransport() {
           body: jsonBytes({ output: { text: "raw transcript" }, request_id: "req-1" }),
         };
       }
-      if (url.includes("api.openai.com")) {
+      if (url.endsWith("/chat/completions")) {
         return {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -40,13 +40,10 @@ function createFakeTransport() {
 }
 
 describe("Core runner integration", () => {
-  test("runs primary transcription with shared Core and plugin audio input", async () => {
+  test("runs transcription with shared Core and plugin audio input", async () => {
     const transport = createFakeTransport();
     const runner = createProcessorRunner({ providers, transport });
-    const config = snapshotProcessingConfig(
-      normalizeProcessingConfig({}, providers),
-      providers
-    );
+    const config = snapshotProcessingConfig({}, providers);
     const audioBytes = makeWav({ sampleRate: 16000, channels: 1, frames: 8000 });
     const result = await runner.run({
       config,
@@ -75,11 +72,19 @@ describe("Core runner integration", () => {
     );
   });
 
-  test("reports the refine stage and uses role timeouts", async () => {
+  test("reports the refine stage and projects Refine settings and timeouts", async () => {
     const transport = createFakeTransport();
     const runner = createProcessorRunner({ providers, transport });
     const config = snapshotProcessingConfig(
-      normalizeProcessingConfig({ refine: { enabled: true, provider: "openai" } }, providers),
+      {
+        refine: {
+          enabled: true,
+          baseUrl: "https://refine.test/v1",
+          model: "custom-model",
+          reasoningEffort: "none",
+          instructions: "Tidy.",
+        },
+      },
       providers
     );
     const stages = [];
@@ -90,7 +95,7 @@ describe("Core runner integration", () => {
       context: { text: "Glossary term" },
       secrets: {
         "providers/qwen/key": "sk-test",
-        "providers/openai/key": "sk-openai",
+        "providers/openai-compatible/key": "sk-refine",
       },
       signal: new AttemptSignal(),
       onStage: (stage) => stages.push(stage),
@@ -100,9 +105,18 @@ describe("Core runner integration", () => {
     expect(transport.calls.length).toBe(2);
     expect(transport.calls.map((call) => call.timeoutMs)).toEqual([30000, 15000]);
     const refineRequest = transport.calls[1].request;
-    expect(refineRequest.url).toBe("https://api.openai.com/v1/chat/completions");
+    expect(refineRequest.url).toBe("https://refine.test/v1/chat/completions");
     const refineBody = JSON.parse(new TextDecoder().decode(refineRequest.body));
-    expect(refineBody.messages[1].content).toContain("<transcript>\nraw transcript\n</transcript>");
-    expect(refineBody.messages[1].content).toContain("<context>\nGlossary term\n</context>");
+    expect(refineBody.model).toBe("custom-model");
+    expect(refineBody.reasoning_effort).toBe("none");
+    expect(refineBody.messages[1].content).toContain(
+      "<instructions>\nTidy.\n</instructions>"
+    );
+    expect(refineBody.messages[1].content).toContain(
+      "<transcript>\nraw transcript\n</transcript>"
+    );
+    expect(refineBody.messages[1].content).toContain(
+      "<context>\nGlossary term\n</context>"
+    );
   });
 });

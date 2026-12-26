@@ -3,23 +3,21 @@
 // or cross-VM round trips.
 
 import { processingError } from "../../core/error.js";
-import { parseWav, resolveMinimumRecordingDuration, resolveMaxSeconds, resolveSampleRate } from "./audio.js";
+import {
+  parseWav,
+  resolveMinimumRecordingDuration,
+  resolveMaxSeconds,
+  resolveSampleRate,
+} from "./audio.js";
 import { computeInsertion, normalizeRoute, sameRoute } from "./composer.js";
-import { normalizeProcessingConfig, primaryReady, snapshotProcessingConfig } from "./config.js";
+import { primaryReady, snapshotProcessingConfig } from "./config.js";
 import { resolveContext, resolveSessionContext } from "./context.js";
 import { SETTINGS_PAGE_ID } from "./constants.js";
 import { presentFailure } from "./feedback.js";
 import { AttemptSignal } from "./signal.js";
 
 export class VoiceInputController {
-  constructor({
-    services,
-    providers,
-    stores,
-    secretStore,
-    runner,
-    onStateChange = () => {},
-  }) {
+  constructor({ services, providers, stores, secretStore, runner, onStateChange = () => {} }) {
     this._services = services;
     this._providers = providers;
     this._stores = stores;
@@ -30,7 +28,6 @@ export class VoiceInputController {
     this._attempt = null;
     this._starting = false;
     this._disposed = false;
-    this._seq = 0;
     this._idleWaiters = [];
   }
 
@@ -43,21 +40,13 @@ export class VoiceInputController {
   }
 
   whenIdle() {
-    if (this._phase === "idle" && !this._attempt && !this._starting) {
-      return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-      this._idleWaiters.push(resolve);
-    });
+    if (this._phase === "idle" && !this._attempt && !this._starting) return Promise.resolve();
+    return new Promise((resolve) => this._idleWaiters.push(resolve));
   }
 
   async toggle() {
-    if (this._disposed) {
-      return false;
-    }
-    if (this._phase === "recording") {
-      return this.stop();
-    }
+    if (this._disposed) return false;
+    if (this._phase === "recording") return this.stop();
     if (this._phase === "transcribing" || this._phase === "refining") {
       this._showBusy();
       return false;
@@ -77,89 +66,58 @@ export class VoiceInputController {
     this._starting = true;
     let attempt = null;
     try {
-      const loaded =
-        typeof this._secretStore.isLoaded === "function" ? this._secretStore.isLoaded() : false;
-      if (!loaded) {
-        await this._secretStore.ensureLoaded();
-      }
-      if (this._disposed) {
-        return false;
-      }
-
-      const config = snapshotProcessingConfig(
-        normalizeProcessingConfig(this._stores.configStore.Get(), this._providers),
-        this._providers
-      );
-      if (!primaryReady(config, this._providers, this._secretStore.snapshot())) {
+      if (!this._secretStore.isLoaded?.()) await this._secretStore.ensureLoaded();
+      if (this._disposed) return false;
+      if (!primaryReady(this._snapshotConfig(), this._providers, this._secretStore.snapshot())) {
         this._showNotConfigured();
         return false;
       }
-      if (this._disposed || this._phase !== "idle" || this._attempt) {
-        return false;
-      }
-
-      const sampleRate = resolveSampleRate(this._stores.audioQualityStore.Get());
-      attempt = {
-        id: ++this._seq,
-        route: normalizeRoute(this._services.App.Route()),
-        signal: new AttemptSignal(),
-        handle: null,
-        stopRequested: false,
-        stopping: false,
-        cancelled: false,
-        finished: false,
-        sampleRate,
-        maxSeconds: resolveMaxSeconds(sampleRate),
-        minimumDurationMs: resolveMinimumRecordingDuration(this._stores.minDurationStore.Get()),
-      };
+      if (this._disposed || this._phase !== "idle" || this._attempt) return false;
+      attempt = this._newAttempt();
       this._attempt = attempt;
       this._setPhase("recording");
     } finally {
       this._starting = false;
-      if (!this._attempt && this._phase === "idle") {
-        this._resolveIdleWaiters();
-      }
+      if (!this._attempt && this._phase === "idle") this._resolveIdleWaiters();
     }
+    return attempt ? await this._beginCapture(attempt) : false;
+  }
 
-    if (!attempt) {
-      return false;
-    }
-    return await this._beginCapture(attempt);
+  _newAttempt() {
+    const sampleRate = resolveSampleRate(this._stores.audioQualityStore.Get());
+    return {
+      route: normalizeRoute(this._services.App.Route()),
+      signal: new AttemptSignal(),
+      handle: null,
+      stopRequested: false,
+      stopping: false,
+      cancelled: false,
+      finished: false,
+      sampleRate,
+      maxSeconds: resolveMaxSeconds(sampleRate),
+      minimumDurationMs: resolveMinimumRecordingDuration(this._stores.minDurationStore.Get()),
+    };
   }
 
   stop() {
     const attempt = this._attempt;
-    if (!attempt || attempt.finished || this._phase !== "recording") {
-      return false;
-    }
+    if (!attempt || attempt.finished || this._phase !== "recording") return false;
     attempt.stopRequested = true;
     this._setPhase("transcribing");
-    if (attempt.handle && !attempt.stopping) {
-      this._beginStopCapture(attempt);
-    }
+    if (attempt.handle && !attempt.stopping) this._beginStopCapture(attempt);
     return true;
   }
 
   cancel() {
     const attempt = this._attempt;
-    if (!attempt) {
-      return false;
-    }
+    if (!attempt) return false;
     attempt.cancelled = true;
     try {
       attempt.signal.abort();
     } catch {
       // Cancellation should still reach the UI even if a listener misbehaves.
     }
-    const handle = attempt.handle;
-    attempt.handle = null;
-    if (handle) {
-      try {
-        handle.Cancel?.();
-      } catch {
-        // The host reaps capture handles on reload as well.
-      }
-    }
+    this._cancelHandle(attempt);
     attempt.finished = true;
     this._attempt = null;
     this._setPhase("idle");
@@ -168,9 +126,7 @@ export class VoiceInputController {
 
   dispose() {
     this._disposed = true;
-    if (this._attempt) {
-      this.cancel();
-    }
+    if (this._attempt) this.cancel();
     this._resolveIdleWaiters();
   }
 
@@ -184,18 +140,11 @@ export class VoiceInputController {
         maxSeconds: attempt.maxSeconds,
       });
     } catch (error) {
-      if (this._isCurrent(attempt)) {
-        this._fail(attempt, error, "recording");
-      }
+      if (this._isCurrent(attempt)) this._fail(attempt, error, "recording");
       return false;
     }
-
     if (!this._isCurrent(attempt)) {
-      try {
-        handle?.Cancel?.();
-      } catch {
-        // Ignore disposal races while the capture starts.
-      }
+      cancelCaptureHandle(handle);
       return false;
     }
     if (!handle) {
@@ -206,149 +155,117 @@ export class VoiceInputController {
       );
       return false;
     }
-
     attempt.handle = handle;
-    if (attempt.stopRequested) {
-      this._beginStopCapture(attempt);
-    }
+    if (attempt.stopRequested) this._beginStopCapture(attempt);
     return true;
   }
 
   _beginStopCapture(attempt) {
-    if (attempt.stopping || !this._isCurrent(attempt)) {
-      return;
-    }
+    if (attempt.stopping || !this._isCurrent(attempt)) return;
     attempt.stopping = true;
     const handle = attempt.handle;
 
-    const processing = (async () => {
+    (async () => {
       let bytes;
       try {
         bytes = await handle.StopAsync();
       } catch (error) {
-        if (this._isCurrent(attempt)) {
-          this._fail(attempt, error, "recording");
-        }
+        if (this._isCurrent(attempt)) this._fail(attempt, error, "recording");
         return;
       } finally {
-        if (attempt.handle === handle) {
-          attempt.handle = null;
-        }
+        if (attempt.handle === handle) attempt.handle = null;
       }
-
-      if (!this._isCurrent(attempt)) {
-        return;
-      }
+      if (!this._isCurrent(attempt)) return;
       if (this._phase !== "transcribing" && this._phase !== "refining") {
         this._setPhase("transcribing");
       }
-
-      let info;
-      try {
-        info = parseWav(bytes, { fallbackSampleRate: attempt.sampleRate });
-      } catch (error) {
-        this._fail(attempt, error, "recording");
-        return;
-      }
-
-      if (info.durationMs < attempt.minimumDurationMs) {
-        this._fail(attempt, processingError("no-text", "No speech was recognized"), null);
-        return;
-      }
-
-      const config = snapshotProcessingConfig(
-        normalizeProcessingConfig(this._stores.configStore.Get(), this._providers),
-        this._providers
-      );
-      const secrets = this._secretStore.snapshot();
-      const context = this._contextForRun(attempt.route);
-
-      let result;
-      try {
-        result = await this._runner.run({
-          config,
-          audioBytes: bytes,
-          sampleRate: attempt.sampleRate,
-          context,
-          secrets,
-          signal: attempt.signal,
-          onStage: (stage) => {
-            if (stage !== "refine") {
-              return;
-            }
-            if (!this._isCurrent(attempt) || attempt.signal.aborted) {
-              return;
-            }
-            this._setPhase("refining");
-          },
-        });
-      } catch (error) {
-        if (!this._isCurrent(attempt)) {
-          return;
-        }
-        if (attempt.signal.aborted || error?.category === "cancelled") {
-          this._finish(attempt);
-          return;
-        }
-        this._fail(attempt, error, null);
-        return;
-      }
-
-      if (!this._isCurrent(attempt)) {
-        return;
-      }
-      const text = typeof result?.text === "string" ? result.text.trim() : "";
-      if (!text) {
-        this._fail(attempt, processingError("no-text", "No speech was recognized"), null);
-        return;
-      }
-      try {
-        this._deliver(text, attempt.route);
-      } finally {
-        this._finish(attempt);
-      }
-    })();
-
-    attempt.processingPromise = processing.catch((error) => {
-      if (this._isCurrent(attempt)) {
-        this._fail(attempt, error, null);
-      }
+      await this._processRecording(attempt, bytes);
+    })().catch((error) => {
+      if (this._isCurrent(attempt)) this._fail(attempt, error, null);
     });
   }
 
+  async _processRecording(attempt, bytes) {
+    let info;
+    try {
+      info = parseWav(bytes, { fallbackSampleRate: attempt.sampleRate });
+    } catch (error) {
+      this._fail(attempt, error, "recording");
+      return;
+    }
+    if (info.durationMs < attempt.minimumDurationMs) {
+      this._fail(attempt, processingError("no-text", "No speech was recognized"), null);
+      return;
+    }
+
+    let result;
+    try {
+      result = await this._runner.run({
+        config: this._snapshotConfig(),
+        audioBytes: bytes,
+        sampleRate: attempt.sampleRate,
+        context: this._contextForRun(attempt.route),
+        secrets: this._secretStore.snapshot(),
+        signal: attempt.signal,
+        onStage: (stage) => {
+          if (stage === "refine" && this._isCurrent(attempt) && !attempt.signal.aborted) {
+            this._setPhase("refining");
+          }
+        },
+      });
+    } catch (error) {
+      if (!this._isCurrent(attempt)) return;
+      if (attempt.signal.aborted || error?.category === "cancelled") {
+        this._finish(attempt);
+        return;
+      }
+      this._fail(attempt, error, null);
+      return;
+    }
+
+    if (!this._isCurrent(attempt)) return;
+    const text = typeof result?.text === "string" ? result.text.trim() : "";
+    if (!text) {
+      this._fail(attempt, processingError("no-text", "No speech was recognized"), null);
+      return;
+    }
+    try {
+      this._deliver(text, attempt.route);
+    } finally {
+      this._finish(attempt);
+    }
+  }
+
+  _snapshotConfig() {
+    return snapshotProcessingConfig(this._stores.configStore.Get(), this._providers);
+  }
+
   _contextForRun(route) {
-    const sessionContext = resolveSessionContext({
-      route,
-      Sessions: this._services.Sessions,
-      Timeline: this._services.Timeline,
-    });
     return resolveContext({
       configuredText: this._stores.contextStore.Get(),
-      sessionContext,
+      sessionContext: resolveSessionContext({
+        route,
+        Sessions: this._services.Sessions,
+        Timeline: this._services.Timeline,
+      }),
     });
   }
 
   _deliver(text, routeAtStart) {
     const words = typeof text === "string" ? text.trim() : "";
-    if (!words) {
-      return;
-    }
-    let active = false;
-    let currentRoute = null;
+    if (!words) return;
     try {
-      active = Boolean(this._services.Composer.Active());
-      currentRoute = normalizeRoute(this._services.App.Route());
-    } catch {
-      active = false;
-    }
-    if (!active || !sameRoute(routeAtStart, currentRoute)) {
-      this._copyFallback(words);
-      return;
-    }
-    try {
-      const currentText = this._services.Composer.Text();
-      const selection = this._services.Composer.Selection();
-      const insertion = computeInsertion({ text: currentText, selection, words });
+      const active = Boolean(this._services.Composer.Active());
+      const currentRoute = normalizeRoute(this._services.App.Route());
+      if (!active || !sameRoute(routeAtStart, currentRoute)) {
+        this._copyFallback(words);
+        return;
+      }
+      const insertion = computeInsertion({
+        text: this._services.Composer.Text(),
+        selection: this._services.Composer.Selection(),
+        words,
+      });
       if (!insertion) {
         this._copyFallback(words);
         return;
@@ -369,42 +286,32 @@ export class VoiceInputController {
   }
 
   _fail(attempt, error, stage) {
-    if (!this._isCurrent(attempt)) {
-      return;
-    }
+    if (!this._isCurrent(attempt)) return;
     const presentation = presentFailure(error, stage, this._services.I18n);
     this._finish(attempt);
     if (presentation) {
-      this._showFailureToast(presentation);
+      this._errorToast(presentation.title, presentation.description, presentation.settingsAction);
     }
   }
 
   _finish(attempt) {
-    if (this._attempt !== attempt) {
-      return false;
-    }
+    if (this._attempt !== attempt) return false;
     attempt.finished = true;
-    if (attempt.handle) {
-      try {
-        attempt.handle.Cancel?.();
-      } catch {
-        // Ignore capture cleanup races.
-      }
-      attempt.handle = null;
-    }
+    this._cancelHandle(attempt);
     this._attempt = null;
     this._setPhase("idle");
     return true;
   }
 
-  _showFailureToast(presentation) {
-    const spec = {
-      variant: "error",
-      persistent: true,
-      title: presentation.title,
-      description: presentation.description,
-    };
-    if (presentation.settingsAction) {
+  _cancelHandle(attempt) {
+    const handle = attempt.handle;
+    attempt.handle = null;
+    cancelCaptureHandle(handle);
+  }
+
+  _errorToast(title, description, withSettingsAction = false) {
+    const spec = { variant: "error", persistent: true, title, description };
+    if (withSettingsAction) {
       spec.actions = [
         {
           label: this._services.I18n.T("toast.openSettings"),
@@ -416,27 +323,18 @@ export class VoiceInputController {
   }
 
   _showNotConfigured() {
-    this._services.Toast.Show({
-      variant: "error",
-      persistent: true,
-      title: this._services.I18n.T("toast.failed"),
-      description: this._services.I18n.T("toast.notConfigured"),
-      actions: [
-        {
-          label: this._services.I18n.T("toast.openSettings"),
-          run: () => this._services.Layout.OpenSettings(SETTINGS_PAGE_ID),
-        },
-      ],
-    });
+    this._errorToast(
+      this._services.I18n.T("toast.failed"),
+      this._services.I18n.T("toast.notConfigured"),
+      true
+    );
   }
 
   _showNoComposer() {
-    this._services.Toast.Show({
-      variant: "error",
-      persistent: true,
-      title: this._services.I18n.T("toast.failed"),
-      description: this._services.I18n.T("toast.noComposer"),
-    });
+    this._errorToast(
+      this._services.I18n.T("toast.failed"),
+      this._services.I18n.T("toast.noComposer")
+    );
   }
 
   _showBusy() {
@@ -447,18 +345,11 @@ export class VoiceInputController {
   }
 
   _isCurrent(attempt) {
-    return (
-      !attempt.cancelled &&
-      !attempt.finished &&
-      this._attempt === attempt &&
-      !this._disposed
-    );
+    return !attempt.cancelled && !attempt.finished && this._attempt === attempt && !this._disposed;
   }
 
   _setPhase(phase) {
-    if (this._phase === phase) {
-      return;
-    }
+    if (this._phase === phase) return;
     this._phase = phase;
     try {
       this._onStateChange(phase);
@@ -470,8 +361,14 @@ export class VoiceInputController {
   }
 
   _resolveIdleWaiters() {
-    for (const resolve of this._idleWaiters.splice(0)) {
-      resolve();
-    }
+    for (const resolve of this._idleWaiters.splice(0)) resolve();
+  }
+}
+
+function cancelCaptureHandle(handle) {
+  try {
+    handle?.Cancel?.();
+  } catch {
+    // The host reaps capture handles on reload as well.
   }
 }

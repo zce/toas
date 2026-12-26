@@ -4,67 +4,81 @@ import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
 
+function readCatalog(name) {
+  return JSON.parse(readFileSync(join(root, "locales", name), "utf8"));
+}
+
+function sourceKeys() {
+  const keys = new Set();
+  const files = readdirSync(join(root, "src"))
+    .filter((name) => name.endsWith(".js"))
+    .map((name) => readFileSync(join(root, "src", name), "utf8"));
+  for (const source of files) {
+    const pattern = /"((?:button|command|toast|failure|settings)\.[A-Za-z0-9_.-]+)"/g;
+    let match = pattern.exec(source);
+    while (match) {
+      keys.add(match[1]);
+      match = pattern.exec(source);
+    }
+  }
+  return keys;
+}
+
 describe("locales", () => {
-  test("English and Chinese catalogs have the same keys", () => {
-    const en = JSON.parse(readFileSync(join(root, "locales/en.json"), "utf8"));
-    const zh = JSON.parse(readFileSync(join(root, "locales/zh.json"), "utf8"));
+  const en = readCatalog("en.json");
+  const zh = readCatalog("zh.json");
+
+  test("English and Chinese catalogs have identical non-empty keys", () => {
     expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort());
-    const required = [
-      "button.dictate",
-      "button.stop",
-      "button.transcribing",
-      "button.refining",
-      "command.toggle",
-      "command.cancel",
-      "toast.failed",
-      "toast.copied",
-      "toast.copied.description",
-      "toast.busy",
-      "toast.noSpeech",
-      "toast.notConfigured",
-      "toast.openSettings",
-      "failure.noText.title",
-      "failure.noText.guidance",
-      "failure.configuration.title",
-      "failure.authentication.title",
-      "failure.network.title",
-      "failure.timeout.title",
-      "failure.recording.title",
-      "failure.unknown.title",
-      "settings.title",
-      "settings.context.title",
-      "settings.audio.quality.title",
-      "settings.audio.minDuration.title",
-    ];
-    for (const key of required) {
-      expect(en[key], "missing en key " + key).toBeTypeOf("string");
-      expect(zh[key], "missing zh key " + key).toBeTypeOf("string");
+    for (const [key, value] of Object.entries(en)) {
+      expect(value, "empty en value for " + key).toBeTypeOf("string");
+      expect(value.length).toBeGreaterThan(0);
+      expect(zh[key], "missing zh value for " + key).toBeTypeOf("string");
+      expect(zh[key].length).toBeGreaterThan(0);
     }
   });
 
-  test("literal translation keys in src exist in both catalogs", () => {
-    const en = JSON.parse(readFileSync(join(root, "locales/en.json"), "utf8"));
-    const zh = JSON.parse(readFileSync(join(root, "locales/zh.json"), "utf8"));
-    const files = readdirSync(join(root, "src"))
-      .filter((name) => name.endsWith(".js"))
-      .map((name) => readFileSync(join(root, "src", name), "utf8"));
-    const keys = new Set();
-    for (const source of files) {
-      const pattern = /\.T\("([^"]+)"/g;
-      let match = pattern.exec(source);
-      while (match) {
-        keys.add(match[1]);
-        match = pattern.exec(source);
-      }
-    }
+  test("every literal key in src exists in both catalogs", () => {
+    const keys = sourceKeys();
+    expect(keys.size).toBeGreaterThan(30);
     for (const key of keys) {
       if (key.endsWith(".")) {
+        continue;
+      }
+      if (key.startsWith("failure.") && !key.endsWith(".title") && !key.endsWith(".guidance")) {
+        expect(en[key + ".title"], "missing en key " + key + ".title").toBeTypeOf("string");
+        expect(zh[key + ".title"], "missing zh key " + key + ".title").toBeTypeOf("string");
+        expect(en[key + ".guidance"], "missing en key " + key + ".guidance").toBeTypeOf("string");
+        expect(zh[key + ".guidance"], "missing zh key " + key + ".guidance").toBeTypeOf("string");
         continue;
       }
       expect(en[key], "missing en translation for " + key).toBeTypeOf("string");
       expect(zh[key], "missing zh translation for " + key).toBeTypeOf("string");
     }
-    expect(keys.size).toBeGreaterThan(10);
+    for (const id of ["minimum", "low", "standard", "high", "maximum"]) {
+      expect(en["settings.audio.quality." + id]).toBeTypeOf("string");
+      expect(zh["settings.audio.quality." + id]).toBeTypeOf("string");
+    }
+  });
+
+  test("deprecated keys are removed and placeholders carry examples", () => {
+    for (const key of [
+      "settings.field.thinking",
+      "settings.field.thinking.description",
+      "settings.field.serviceBaseUrl",
+      "settings.refine.provider.title",
+      "settings.refine.provider.description",
+      "settings.primary.title",
+      "button.processing",
+      "toast.noSpeech",
+    ]) {
+      expect(en).not.toHaveProperty(key);
+      expect(zh).not.toHaveProperty(key);
+    }
+    expect(en["settings.context.placeholder"]).toContain("\nExample:");
+    expect(zh["settings.context.placeholder"]).toContain("\n示例：");
+    expect(en["settings.refine.instructions.placeholder"]).toContain("\nExample:");
+    expect(zh["settings.refine.instructions.placeholder"]).toContain("\n示例：");
   });
 
   test("plugin manifest declares only the intended capabilities and stores", () => {

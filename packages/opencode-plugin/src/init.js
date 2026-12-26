@@ -100,6 +100,7 @@ module.exports = plugin.defineWindow((ctx) => {
     changed,
     toast: Toast,
     menu: Menu,
+    transport,
     onError: logError,
   });
   settingsContribution = ctx.AddSettingsPage(settings.spec());

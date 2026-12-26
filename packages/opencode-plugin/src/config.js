@@ -4,6 +4,8 @@
 
 import { inspectSelection, resolveSelection } from "../../core/process.js";
 
+export const REFINE_PROVIDER_ID = "openai-compatible";
+
 export const DEFAULT_REFINE_INSTRUCTIONS = `Refine the speech transcript into concise, natural written text.
 
 Core rule: improve how the message is expressed without changing what the speaker means.
@@ -33,42 +35,30 @@ export function providerIdsFor(providerRegistry, input, instructions = false) {
     .map(([id]) => id);
 }
 
+export function refineProviderIdFor(providerRegistry) {
+  return providerIdsFor(providerRegistry, "text", true)[0] ?? REFINE_PROVIDER_ID;
+}
+
 export function normalizeProcessingConfig(stored, providerRegistry) {
   const source = isObject(stored) ? stored : {};
-  const primaryProvider =
-    validProvider(source.primary?.provider, providerRegistry, "audio") ??
+  const transcriptionProvider =
+    validProvider(source.transcription?.provider, providerRegistry, "audio") ??
     firstProvider(providerRegistry, "audio");
-  const refineProvider =
-    validProvider(source.refine?.provider, providerRegistry, "text", true) ??
-    firstProvider(providerRegistry, "text", true);
-  const remembered = {
-    primary: copyObjectMap(source.selectionValues?.primary),
-    refine: copyObjectMap(source.selectionValues?.refine),
-  };
+  const providersMap = copyObjectMap(source.transcription?.providers);
+  if (transcriptionProvider) {
+    ensureTranscriptionEntry(providersMap, transcriptionProvider, providerRegistry);
+  }
 
   return {
-    providers: copyObjectMap(source.providers),
-    selectionValues: remembered,
-    primary: {
-      provider: primaryProvider,
-      values: selectionValues(
-        source.primary?.provider === primaryProvider
-          ? source.primary?.values
-          : remembered.primary[primaryProvider],
-        providerRegistry.get(primaryProvider),
-        "audio"
-      ),
+    transcription: {
+      provider: transcriptionProvider,
+      providers: providersMap,
     },
     refine: {
       enabled: Boolean(source.refine?.enabled),
-      provider: refineProvider,
-      values: selectionValues(
-        source.refine?.provider === refineProvider
-          ? source.refine?.values
-          : remembered.refine[refineProvider],
-        providerRegistry.get(refineProvider),
-        "text"
-      ),
+      baseUrl: typeof source.refine?.baseUrl === "string" ? source.refine.baseUrl : "",
+      model: typeof source.refine?.model === "string" ? source.refine.model : "",
+      reasoningEffort: source.refine?.reasoningEffort === "none" ? "none" : "default",
       instructions:
         typeof source.refine?.instructions === "string"
           ? source.refine.instructions
@@ -78,48 +68,86 @@ export function normalizeProcessingConfig(stored, providerRegistry) {
   };
 }
 
-// Switches a role's provider while remembering per-provider selection values.
-export function switchProcessingProvider(config, role, providerId, providerRegistry) {
-  const selection = config[role];
-  const valuesByProvider = config.selectionValues[role];
-  valuesByProvider[selection.provider] = { ...selection.values };
-  selection.provider = providerId;
-  selection.values = selectionValues(
-    valuesByProvider[providerId],
-    providerRegistry.get(providerId),
-    role === "primary" ? "audio" : "text"
-  );
-  return config;
+export function selectTranscriptionProvider(config, providerId, providerRegistry) {
+  if (!validProvider(providerId, providerRegistry, "audio")) {
+    return null;
+  }
+  config.transcription.provider = providerId;
+  return ensureTranscriptionEntry(config.transcription.providers, providerId, providerRegistry);
 }
 
-// The immutable per-run view Core receives. Blank URL fields are removed so
-// manifest defaults apply, matching the GNOME host's snapshot behavior.
-export function snapshotProcessingConfig(config, providerRegistry) {
-  const normalized = normalizeProcessingConfig(config, providerRegistry);
-  for (const [providerId, provider] of providerRegistry) {
-    const values = normalized.providers[providerId];
-    if (!values) {
+// Projects persisted product configuration onto Core's
+// ({ providers, primary, refine }) execution contract.
+export function toCoreConfig(config, providerRegistry) {
+  const transcriptionId = config.transcription?.provider;
+  const transcriptionProvider = providerRegistry.get(transcriptionId);
+  const record = config.transcription?.providers?.[transcriptionId] || {};
+
+  const providerValues = {};
+  const selectionValues = { ...(transcriptionProvider?.manifest?.defaults?.audio || {}) };
+  const providerFieldKeys = new Set();
+  const secretFieldKeys = new Set();
+
+  for (const field of transcriptionProvider?.manifest?.fields || []) {
+    if (field.type === "secret") {
+      secretFieldKeys.add(field.key);
       continue;
     }
-    for (const field of provider.manifest.fields || []) {
-      if (field.type !== "url") {
-        continue;
-      }
-      const value = values[field.key];
-      if (value != null && !String(value).trim()) {
-        delete values[field.key];
-      }
+    providerFieldKeys.add(field.key);
+    const raw = record[field.key];
+    if (raw != null && !(field.type === "url" && !nonEmpty(raw))) {
+      providerValues[field.key] = raw;
     }
   }
-  return normalized;
+  for (const [key, value] of Object.entries(record)) {
+    if (!providerFieldKeys.has(key) && !secretFieldKeys.has(key)) {
+      selectionValues[key] = value;
+    }
+  }
+
+  const coreProviders = {};
+  if (transcriptionId) {
+    coreProviders[transcriptionId] = providerValues;
+  }
+
+  const refineId = refineProviderIdFor(providerRegistry);
+  const refineUrlField = providerRegistry
+    .get(refineId)
+    ?.manifest?.fields?.find((field) => field.type === "url");
+  const refineUrl = nonEmpty(config.refine?.baseUrl);
+  if (refineId) {
+    coreProviders[refineId] = {
+      ...(coreProviders[refineId] ?? {}),
+      ...(refineUrl && refineUrlField ? { [refineUrlField.key]: refineUrl } : {}),
+    };
+  }
+
+  return {
+    providers: coreProviders,
+    primary: { provider: transcriptionId, values: selectionValues },
+    refine: {
+      enabled: Boolean(config.refine?.enabled),
+      provider: refineId,
+      values: {
+        model: config.refine?.model ?? "",
+        reasoningEffort: config.refine?.reasoningEffort === "none" ? "none" : "default",
+      },
+      instructions: config.refine?.instructions ?? DEFAULT_REFINE_INSTRUCTIONS,
+      onError: config.refine?.onError === "abort" ? "abort" : "fallback",
+    },
+  };
 }
 
-export function primaryReady(config, providerRegistry, secrets = {}) {
+export function snapshotProcessingConfig(storedOrConfig, providerRegistry) {
+  return toCoreConfig(normalizeProcessingConfig(storedOrConfig, providerRegistry), providerRegistry);
+}
+
+export function primaryReady(coreConfig, providerRegistry, secrets = {}) {
   try {
     resolveSelection({
       providers: providerRegistry,
-      selection: config.primary,
-      providerValues: config.providers?.[config.primary?.provider] || {},
+      selection: coreConfig.primary,
+      providerValues: coreConfig.providers?.[coreConfig.primary?.provider] || {},
       role: "primary",
       secrets,
     });
@@ -129,30 +157,30 @@ export function primaryReady(config, providerRegistry, secrets = {}) {
   }
 }
 
-export function inspectProcessing(config, providerRegistry, secrets = {}) {
+export function inspectProcessing(coreConfig, providerRegistry, secrets = {}) {
   const primary = inspectSelection({
     providers: providerRegistry,
-    selection: config.primary,
-    providerValues: config.providers?.[config.primary?.provider] || {},
+    selection: coreConfig.primary,
+    providerValues: coreConfig.providers?.[coreConfig.primary?.provider] || {},
     role: "primary",
     secrets,
   });
   const refine = inspectSelection({
     providers: providerRegistry,
-    selection: config.refine,
-    providerValues: config.providers?.[config.refine?.provider] || {},
+    selection: { provider: coreConfig.refine.provider, values: coreConfig.refine.values },
+    providerValues: coreConfig.providers?.[coreConfig.refine?.provider] || {},
     role: "refine",
     secrets,
   });
   return { primary, refine };
 }
 
-// Provider manifest defaults first, so stored user values override them.
-function selectionValues(stored, provider, input) {
-  return {
-    ...(provider?.manifest?.defaults?.[input] || {}),
-    ...(isObject(stored) ? stored : {}),
-  };
+function ensureTranscriptionEntry(providersMap, providerId, providerRegistry) {
+  const defaults = providerRegistry.get(providerId)?.manifest?.defaults?.audio || {};
+  const stored = isObject(providersMap[providerId]) ? providersMap[providerId] : {};
+  const merged = { ...defaults, ...stored };
+  providersMap[providerId] = merged;
+  return merged;
 }
 
 function validProvider(id, providerRegistry, input, instructions = false) {
@@ -175,4 +203,8 @@ function copyObjectMap(value) {
 
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function nonEmpty(value) {
+  return typeof value === "string" ? value.trim() : "";
 }

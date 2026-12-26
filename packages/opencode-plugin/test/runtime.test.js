@@ -13,6 +13,14 @@ describe("plugin runtime compatibility", () => {
     }
   });
 
+  test("host modules stay agnostic of transcription provider ids", () => {
+    const files = ["config.js", "settings.js", "settings-view.js", "settings-model.js", "connection.js", "controller.js", "init.js"];
+    for (const name of files) {
+      const source = readFileSync(join(root, "src", name), "utf8");
+      expect(/(["'])(?:qwen|doubao|mimo)\1/.test(source), name + " hardcodes an ASR provider id").toBe(false);
+    }
+  });
+
   test("built bundle avoids globalThis and stays external to OpenCode modules", () => {
     const bundle = readFileSync(join(root, "init.js"), "utf8");
     expect(bundle.includes("globalThis")).toBe(false);

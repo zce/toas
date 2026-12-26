@@ -10,8 +10,9 @@ require the GNOME Shell extension, D-Bus, `gjs`, or the `process` capability.
 - OpenCode desktop with plugin contract 1.22 or newer.
 - Microphone access, outbound network access, and an OS keychain for API keys
   (the plugin declares the `microphone`, `network`, and `secrets` capabilities).
-- A configured primary provider (Qwen, Doubao, or MiMo). Refine supports MiMo
-  and OpenAI-compatible text providers.
+- A configured transcription provider (any registered audio provider, currently
+  Qwen, Doubao, or MiMo). Refine uses the unified OpenAI-compatible text
+  provider.
 
 The plugin is cross-platform through OpenCode's `Audio` API and does not
 restrict `os` in `plugin.toml`.
@@ -48,14 +49,22 @@ plugin Store.
 
 ## Settings
 
-Open **Settings > Toas** to configure:
+Open **Settings > Toas**. Sections follow the processing flow:
 
-- Primary provider, model, endpoint, provider-specific fields, and API key.
-- Refine on/off, provider, model/parameters, Instructions, failure policy
-  (`fallback` keeps the transcript, `abort` fails the voice input).
-- Context text shared with providers that support it.
-- Audio quality (`minimum` 8 kHz, `low` 12 kHz, `standard` 16 kHz, `high`
-  24 kHz, `maximum` 48 kHz) and minimum recording duration (200–2000 ms).
+- **Transcription**: Provider, API key, Model, and any manifest-provided
+  Language or Endpoint fields. **Test connection** sends a short silent WAV
+  through the real configured processor and reports success or a localized
+  failure.
+- **Context**: shared reference text for providers whose resolved capabilities
+  support Context. The status line explains whether Transcription and/or Refine
+  will use it.
+- **Refine**: optional OpenAI-compatible pass after transcription. Configure
+  **Enable Refine**, Base URL, API key, Model, Instructions, Reasoning
+  (`Provider default` or `Off`, which sends `reasoning_effort: "none"`),
+  and **If refine fails** (`Use transcription` or `Fail voice input`), plus a
+  Connection test.
+- **Recording**: Audio quality (`minimum` 8 kHz, `low` 12 kHz, `standard`
+  16 kHz, `high` 24 kHz, `maximum` 48 kHz) and Minimum duration (200–2000 ms).
 
 Environment-variable API key fallbacks are not available because the plugin
 has no process access; enter keys in Settings so they live in the OS keychain.
@@ -75,8 +84,10 @@ call is made for session context.
 - The mic lives in the composer toolbar (`composer.toolbar`), not outside the
   composer.
 - GNOME-host features are intentionally not included: overlay/HUD, top-bar
-  indicator, earcons, History/Private mode/local WAV retention, cross-application
-  global shortcuts, and pasting into arbitrary external apps.
+  indicator, earcons, History/Private mode/local WAV retention,
+  cross-application global shortcuts, and pasting into arbitrary external apps.
+- Settings live in OpenCode's Store with API keys in the OS keychain; there are
+  no GNOME settings, environment-variable fallbacks, or local WAV retention.
 - Processing is non-streaming; no partial transcript is shown.
 - `init.js` is a generated self-contained CommonJS bundle containing the plugin
   source and `packages/core`. Do not edit it by hand.

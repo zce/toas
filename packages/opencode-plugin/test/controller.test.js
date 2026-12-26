@@ -211,6 +211,7 @@ describe("VoiceInputController", () => {
     expect(args.context).toEqual({ text: "Alpha" });
     expect(args.secrets).toEqual({ "providers/qwen/key": "sk-test" });
     expect(args.config.primary.provider).toBe("qwen");
+    expect(args.config.refine.provider).toBe("openai-compatible");
     expect(args.audioBytes).toBeInstanceOf(Uint8Array);
     expect(args.signal.aborted).toBe(false);
     expect(h.composer.insertCalls).toEqual(["done"]);

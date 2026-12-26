@@ -1,133 +1,265 @@
 import { describe, expect, test } from "bun:test";
+import { providers } from "../../core/providers/registry.js";
 import {
   DEFAULT_REFINE_INSTRUCTIONS,
   inspectProcessing,
   normalizeProcessingConfig,
   primaryReady,
   providerIdsFor,
+  refineProviderIdFor,
+  selectTranscriptionProvider,
   snapshotProcessingConfig,
-  switchProcessingProvider,
+  toCoreConfig,
 } from "../src/config.js";
-import { providers } from "../../core/providers/registry.js";
 
-describe("config normalization", () => {
-  test("lists providers by role", () => {
+describe("config normalization and projection", () => {
+  test("lists providers by role from manifest support", () => {
     expect(providerIdsFor(providers, "audio")).toEqual(["qwen", "doubao", "mimo"]);
-    expect(providerIdsFor(providers, "text", true)).toEqual([
-      "mimo",
-      "openai",
-      "openai-compatible",
-    ]);
+    expect(providerIdsFor(providers, "text", true)).toEqual(["openai-compatible"]);
+    expect(refineProviderIdFor(providers)).toBe("openai-compatible");
   });
 
-  test("uses provider defaults and product defaults", () => {
-    const config = normalizeProcessingConfig({}, providers);
-    expect(config.primary.provider).toBe("qwen");
-    expect(config.primary.values).toEqual({ model: "qwen-audio-3.1-asr-flash" });
-    expect(config.refine.enabled).toBe(false);
-    expect(config.refine.provider).toBe("mimo");
-    expect(config.refine.values).toEqual({
-      model: "mimo-v2.6-flash",
-      thinking: "off",
+  test("normalizes defaults and stored values without a selection shadow cache", () => {
+    const defaults = normalizeProcessingConfig({}, providers);
+    expect(defaults).toEqual({
+      transcription: {
+        provider: "qwen",
+        providers: { qwen: { model: "qwen-audio-3.1-asr-flash" } },
+      },
+      refine: {
+        enabled: false,
+        baseUrl: "",
+        model: "",
+        reasoningEffort: "default",
+        instructions: DEFAULT_REFINE_INSTRUCTIONS,
+        onError: "fallback",
+      },
     });
-    expect(config.refine.instructions).toBe(DEFAULT_REFINE_INSTRUCTIONS);
-    expect(config.refine.onError).toBe("fallback");
-  });
+    expect(defaults).not.toHaveProperty("selectionValues");
 
-  test("merges stored values and falls back for invalid providers", () => {
-    const config = normalizeProcessingConfig(
+    const instructions = "  Keep this terse.\nPreserve my formatting.  ";
+    const stored = normalizeProcessingConfig(
       {
-        providers: { openai: { endpoint: "https://example.test/v1" } },
-        selectionValues: {
-          primary: { qwen: { model: "remembered-model" } },
-          refine: { openai: { model: "remembered-refine" } },
+        transcription: {
+          provider: "missing",
+          providers: {
+            qwen: { model: "custom-qwen", endpoint: "https://qwen.test/asr" },
+            mimo: { language: "zh" },
+          },
         },
-        primary: { provider: "missing", values: { model: "ignored" } },
         refine: {
           enabled: true,
-          provider: "openai",
-          values: { model: "stored-refine" },
-          instructions: "custom instructions",
+          baseUrl: " https://refine.test/v1 ",
+          model: "custom-refine",
+          reasoningEffort: "none",
+          instructions,
           onError: "abort",
         },
       },
       providers
     );
-    expect(config.primary.provider).toBe("qwen");
-    expect(config.primary.values.model).toBe("remembered-model");
-    expect(config.refine.enabled).toBe(true);
-    expect(config.refine.provider).toBe("openai");
-    expect(config.refine.values).toEqual({
-      model: "stored-refine",
-      thinking: "off",
+    expect(stored.transcription.provider).toBe("qwen");
+    expect(stored.transcription.providers.qwen).toEqual({
+      model: "custom-qwen",
+      endpoint: "https://qwen.test/asr",
     });
-    expect(config.refine.instructions).toBe("custom instructions");
-    expect(config.refine.onError).toBe("abort");
-    expect(config.providers.openai.endpoint).toBe("https://example.test/v1");
+    expect(stored.transcription.providers.mimo).toEqual({ language: "zh" });
+    expect(stored.refine).toEqual({
+      enabled: true,
+      baseUrl: " https://refine.test/v1 ",
+      model: "custom-refine",
+      reasoningEffort: "none",
+      instructions,
+      onError: "abort",
+    });
   });
 
-  test("remembers per-provider selection values when switching", () => {
+  test("falls back cleanly for malformed stored data", () => {
+    expect(normalizeProcessingConfig(null, providers).transcription.provider).toBe("qwen");
+    const config = normalizeProcessingConfig(
+      {
+        transcription: { provider: "missing", providers: [] },
+        refine: { enabled: "yes", baseUrl: 4, reasoningEffort: "off", onError: "abort" },
+      },
+      providers
+    );
+    expect(config.transcription.provider).toBe("qwen");
+    expect(config.transcription.providers.qwen.model).toBe("qwen-audio-3.1-asr-flash");
+    expect(config.refine.enabled).toBe(true);
+    expect(config.refine.baseUrl).toBe("");
+    expect(config.refine.reasoningEffort).toBe("default");
+    expect(config.refine.onError).toBe("abort");
+  });
+
+  test("switches transcription provider while preserving per-provider entries", () => {
     const config = normalizeProcessingConfig({}, providers);
-    config.primary.values.model = "qwen-model";
-    switchProcessingProvider(config, "primary", "mimo", providers);
-    expect(config.primary.provider).toBe("mimo");
-    expect(config.primary.values).toEqual({
+    config.transcription.providers.qwen.model = "qwen-custom";
+    config.transcription.providers.qwen.endpoint = "https://qwen.test/gen";
+    selectTranscriptionProvider(config, "mimo", providers);
+    expect(config.transcription.provider).toBe("mimo");
+    expect(config.transcription.providers.mimo).toEqual({
       model: "mimo-v2.5-asr",
       language: "auto",
     });
-    config.primary.values.model = "mimo-custom";
-    switchProcessingProvider(config, "primary", "qwen", providers);
-    expect(config.primary.values.model).toBe("qwen-model");
-    switchProcessingProvider(config, "primary", "mimo", providers);
-    expect(config.primary.values).toEqual({
-      model: "mimo-custom",
-      language: "auto",
-    });
+    config.transcription.providers.mimo.language = "zh";
+    selectTranscriptionProvider(config, "qwen", providers);
+    expect(config.transcription.providers.qwen.model).toBe("qwen-custom");
+    expect(config.transcription.providers.qwen.endpoint).toBe("https://qwen.test/gen");
+    selectTranscriptionProvider(config, "mimo", providers);
+    expect(config.transcription.providers.mimo.language).toBe("zh");
+    expect(selectTranscriptionProvider(config, "missing", providers)).toBeNull();
+    expect(config.transcription.provider).toBe("mimo");
   });
 
-  test("snapshot removes blank URLs without mutating stored config", () => {
-    const stored = {
-      providers: {
-        qwen: { endpoint: "   " },
-        doubao: { endpoint: "https://custom.test/asr" },
+  test("projects persisted config onto the Core execution contract", () => {
+    const config = normalizeProcessingConfig(
+      {
+        transcription: {
+          provider: "mimo",
+          providers: {
+            qwen: { model: "fun-asr-flash", endpoint: "https://custom.qwen.test/asr" },
+            mimo: {
+              model: "mimo-v2.5-asr",
+              language: "zh",
+              endpoint: "https://custom.mimo.test/v1",
+            },
+          },
+        },
+        refine: {
+          enabled: true,
+          baseUrl: "https://ollama.com/v1",
+          model: "gemma4",
+          reasoningEffort: "none",
+          instructions: "Tidy.",
+          onError: "abort",
+        },
       },
-    };
-    const config = normalizeProcessingConfig(stored, providers);
-    const snapshot = snapshotProcessingConfig(config, providers);
-    expect(snapshot.providers.qwen.endpoint).toBeUndefined();
-    expect(snapshot.providers.doubao.endpoint).toBe("https://custom.test/asr");
-    expect(config.providers.qwen.endpoint).toBe("   ");
-  });
-
-  test("checks primary readiness against secrets and validation rules", () => {
-    const snapshot = snapshotProcessingConfig(
-      normalizeProcessingConfig({}, providers),
       providers
     );
+    const core = toCoreConfig(config, providers);
+    expect(core).toEqual({
+      providers: {
+        mimo: { endpoint: "https://custom.mimo.test/v1" },
+        "openai-compatible": { baseUrl: "https://ollama.com/v1" },
+      },
+      primary: { provider: "mimo", values: { model: "mimo-v2.5-asr", language: "zh" } },
+      refine: {
+        enabled: true,
+        provider: "openai-compatible",
+        values: { model: "gemma4", reasoningEffort: "none" },
+        instructions: "Tidy.",
+        onError: "abort",
+      },
+    });
+    expect(snapshotProcessingConfig(config, providers)).toEqual(core);
+  });
+
+  test("drops blank URL overrides without mutating stored config", () => {
+    const stored = {
+      transcription: {
+        provider: "qwen",
+        providers: {
+          qwen: { endpoint: "   " },
+          doubao: { endpoint: "https://custom.test/asr" },
+        },
+      },
+    };
+    const core = snapshotProcessingConfig(stored, providers);
+    expect(core.providers.qwen).toEqual({});
+    expect(core.primary.values).toEqual({ model: "qwen-audio-3.1-asr-flash" });
+    expect(stored.transcription.providers.qwen.endpoint).toBe("   ");
+
+    const custom = snapshotProcessingConfig(
+      {
+        transcription: {
+          provider: "qwen",
+          providers: { qwen: { endpoint: "https://custom.test/gen" } },
+        },
+      },
+      providers
+    );
+    expect(custom.providers.qwen.endpoint).toBe("https://custom.test/gen");
+  });
+
+  test("checks readiness and inspects capabilities against secrets", () => {
+    const snapshot = snapshotProcessingConfig({}, providers);
     expect(primaryReady(snapshot, providers, {})).toBe(false);
     expect(primaryReady(snapshot, providers, { "providers/qwen/key": "sk-test" })).toBe(true);
 
-    snapshot.providers.qwen = { endpoint: "http://insecure.test" };
-    expect(primaryReady(snapshot, providers, { "providers/qwen/key": "sk-test" })).toBe(false);
+    const insecure = snapshotProcessingConfig(
+      {
+        transcription: {
+          provider: "qwen",
+          providers: { qwen: { endpoint: "http://insecure.test" } },
+        },
+      },
+      providers
+    );
+    expect(primaryReady(insecure, providers, { "providers/qwen/key": "sk-test" })).toBe(false);
 
     const mimo = snapshotProcessingConfig(
-      normalizeProcessingConfig({ primary: { provider: "mimo" } }, providers),
+      { transcription: { provider: "mimo", providers: { mimo: { model: "" } } } },
       providers
     );
-    expect(primaryReady(mimo, providers, { "providers/mimo/key": "sk-test" })).toBe(true);
-    mimo.primary.values.model = "";
     expect(primaryReady(mimo, providers, { "providers/mimo/key": "sk-test" })).toBe(false);
-  });
+    mimo.primary.values.model = "mimo-v2.5-asr";
+    expect(primaryReady(mimo, providers, { "providers/mimo/key": "sk-test" })).toBe(true);
 
-  test("inspects both roles for settings guidance", () => {
-    const snapshot = snapshotProcessingConfig(
-      normalizeProcessingConfig({ refine: { enabled: true, provider: "openai" } }, providers),
-      providers
-    );
-    const inspection = inspectProcessing(snapshot, providers, {});
+    const refineConfig = snapshotProcessingConfig({ refine: { enabled: true } }, providers);
+    const inspection = inspectProcessing(refineConfig, providers, {});
     expect(inspection.primary.issues.length).toBeGreaterThan(0);
     expect(inspection.refine.issues.length).toBeGreaterThan(0);
     expect(inspection.primary.capabilities.context).toBe(true);
+    expect(inspection.primary.capabilities.contextMaxChars).toBe(2000);
     expect(inspection.refine.capabilities.context).toBe(true);
+
+    const noContext = inspectProcessing(
+      snapshotProcessingConfig({ transcription: { provider: "mimo" } }, providers),
+      providers,
+      { "providers/mimo/key": "sk-test" }
+    );
+    expect(noContext.primary.capabilities.context).toBe(false);
+  });
+
+  test("projects custom manifest providers without hardcoding provider ids", () => {
+    const fakeAudio = {
+      manifest: {
+        fields: [
+          { key: "endpoint", type: "url", label: "Endpoint", default: "https://audio.test" },
+          { key: "token", type: "secret", label: "API key", required: true },
+        ],
+        selectionFields: [{ key: "model", type: "string", label: "Model", required: true }],
+        support: { inputs: ["audio"], instructions: false },
+        defaults: { audio: { model: "audio-default" } },
+      },
+      supports(input, { instructions = false } = {}) {
+        return input === "audio" && !instructions;
+      },
+    };
+    const registry = new Map([["custom-asr", fakeAudio]]);
+    const config = normalizeProcessingConfig(
+      {
+        transcription: {
+          provider: "custom-asr",
+          providers: {
+            "custom-asr": {
+              model: "audio-custom",
+              endpoint: "https://custom.audio",
+              token: "must-not-leak",
+            },
+          },
+        },
+        refine: { enabled: true, baseUrl: "https://refine.test/v1", model: "text-model" },
+      },
+      registry
+    );
+    const core = toCoreConfig(config, registry);
+    expect(core.providers["custom-asr"]).toEqual({ endpoint: "https://custom.audio" });
+    expect(core.primary).toEqual({
+      provider: "custom-asr",
+      values: { model: "audio-custom" },
+    });
+    expect(core.refine.provider).toBe("openai-compatible");
+    expect(core.refine.values).toEqual({ model: "text-model", reasoningEffort: "default" });
   });
 });

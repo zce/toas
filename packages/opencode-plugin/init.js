@@ -34,6 +34,28 @@ function serviceErrorFromHttpStatus(status, label, detail = "") {
 }
 
 // ../core/providers/provider.js
+var encoder = new TextEncoder;
+var decoder = new TextDecoder;
+function encodeJson(value) {
+  return encoder.encode(JSON.stringify(value));
+}
+function decodeJson(bytes) {
+  if (!bytes?.length) {
+    throw processingError("invalid-response", "The service returned an empty body");
+  }
+  try {
+    return JSON.parse(decoder.decode(bytes));
+  } catch {
+    throw processingError("invalid-response", "The service returned invalid JSON");
+  }
+}
+function tryDecodeJson(bytes) {
+  try {
+    return bytes?.length ? JSON.parse(decoder.decode(bytes)) : null;
+  } catch {
+    return null;
+  }
+}
 var REFINE_SYSTEM_PROMPT = `Apply the user's instructions to the transcript.
 Use context only as reference.
 Return only the result, without commentary or placeholders.`;
@@ -46,49 +68,34 @@ class Provider {
   resolve({ providerValues = {}, values = {}, secretPresence = {}, role = "primary" } = {}) {
     const resolved = this.resolveSelection({ providerValues, values, role });
     const issues = [
-      ...this.requiredIssues({
-        providerValues,
-        values,
-        secretPresence,
-        input: resolved.input ?? null
-      }),
+      ...this.requiredIssues({ providerValues, values, secretPresence, input: resolved.input ?? null }),
       ...resolved.issues || []
     ];
-    if (issues.length > 0) {
-      return {
-        config: null,
-        capabilities: resolved.capabilities ?? null,
-        issues
-      };
-    }
-    return { config: resolved.config, capabilities: resolved.capabilities, issues: [] };
+    return issues.length > 0 ? { config: null, capabilities: resolved.capabilities ?? null, issues } : { config: resolved.config, capabilities: resolved.capabilities, issues: [] };
   }
   requiredIssues({ providerValues = {}, values = {}, secretPresence = {}, input = null } = {}) {
     const issues = [];
+    const label = this.manifest.label;
     for (const field of this.manifest.fields || []) {
-      if (!field.required) {
+      if (!field.required)
         continue;
-      }
       const present = field.type === "secret" ? Boolean(secretPresence[field.key]) : hasValue(providerValues[field.key]);
       if (!present) {
-        issues.push(requiredIssue(`providers.${this.id}.${field.key}`, `${this.manifest.label} ${requirementName(field.label)} is required`));
+        issues.push({ path: `providers.${this.id}.${field.key}`, code: "required", message: `${label} ${requirementName(field.label)} is required` });
       }
     }
     const requiredByKey = new Map;
     for (const field of this.manifest.selectionFields || []) {
-      if (!field.required) {
+      if (!field.required)
         continue;
-      }
-      const fields = requiredByKey.get(field.key) ?? [];
-      fields.push(field);
-      requiredByKey.set(field.key, fields);
+      const list = requiredByKey.get(field.key) ?? [];
+      list.push(field);
+      requiredByKey.set(field.key, list);
     }
+    const supported = this.manifest.support?.inputs || [];
     for (const [key, fields] of requiredByKey) {
-      if (!requiredForInput(fields, input, this.manifest.support?.inputs || [])) {
-        continue;
-      }
-      if (!hasValue(values[key])) {
-        issues.push(requiredIssue(`values.${key}`, `${this.manifest.label} ${requirementName(fields[0].label)} is required`));
+      if (requiredForInput(fields, input, supported) && !hasValue(values[key])) {
+        issues.push({ path: `values.${key}`, code: "required", message: `${label} ${requirementName(fields[0].label)} is required` });
       }
     }
     return issues;
@@ -99,10 +106,9 @@ class Provider {
   }
   create(config, secrets = {}, runtime) {
     for (const field of this.manifest.fields || []) {
-      if (field.type !== "secret" || !field.required || secrets[field.key]) {
-        continue;
+      if (field.type === "secret" && field.required && !secrets[field.key]) {
+        throw processingError("configuration", `${this.manifest.label} ${requirementName(field.label)} is required to create a processor`);
       }
-      throw processingError("configuration", `${this.manifest.label} ${requirementName(field.label)} is required to create a processor`);
     }
     return this.createProcessor(config, secrets, runtime);
   }
@@ -112,19 +118,20 @@ class Provider {
   composeRefinePrompt({ transcript, context = { text: "" }, instructions = "" }) {
     const sections = [];
     const contextText = this.contextText(context);
-    if (instructions?.trim()) {
-      sections.push(taggedSection("instructions", instructions));
-    }
-    if (contextText.trim()) {
-      sections.push(taggedSection("context", contextText));
-    }
-    sections.push(taggedSection("transcript", transcript));
-    return {
-      systemPrompt: REFINE_SYSTEM_PROMPT,
-      userPrompt: sections.join(`
+    if (instructions?.trim())
+      sections.push(`<instructions>
+${instructions}
+</instructions>`);
+    if (contextText.trim())
+      sections.push(`<context>
+${contextText}
+</context>`);
+    sections.push(`<transcript>
+${transcript}
+</transcript>`);
+    return { systemPrompt: REFINE_SYSTEM_PROMPT, userPrompt: sections.join(`
 
-`)
-    };
+`) };
   }
   resolveSelection() {
     throw new Error(`${this.id}.resolveSelection() is not implemented`);
@@ -132,11 +139,6 @@ class Provider {
   createProcessor() {
     throw new Error(`${this.id}.createProcessor() is not implemented`);
   }
-}
-function taggedSection(name, content) {
-  return `<${name}>
-${content}
-</${name}>`;
 }
 function requiredForInput(fields, input, supportedInputs) {
   if (input) {
@@ -148,26 +150,20 @@ function requiredForInput(fields, input, supportedInputs) {
   if (supportedInputs.length === 0) {
     return false;
   }
-  const coveredInputs = new Set(fields.flatMap((field) => field.inputs || []));
-  return supportedInputs.every((supported) => coveredInputs.has(supported));
+  const covered = new Set(fields.flatMap((field) => field.inputs || []));
+  return supportedInputs.every((supported) => covered.has(supported));
 }
 function requirementName(label) {
   const value = String(label ?? "");
-  if (/^[A-Z]{2,}(?:\s|$)/.test(value)) {
+  if (/^[A-Z]{2,}(?:\s|$)/.test(value))
     return value;
-  }
   return value ? `${value[0].toLowerCase()}${value.slice(1)}` : "value";
 }
 function hasValue(value) {
-  return typeof value === "string" ? Boolean(value.trim()) : value !== null && value !== undefined;
-}
-function requiredIssue(path, message) {
-  return { path, code: "required", message };
+  return typeof value === "string" ? Boolean(value.trim()) : value != null;
 }
 
 // ../core/providers/doubao.js
-var encoder = new TextEncoder;
-var decoder = new TextDecoder;
 var FLASH_ENDPOINT = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash";
 
 class DoubaoProvider extends Provider {
@@ -177,45 +173,18 @@ class DoubaoProvider extends Provider {
       manifest: {
         label: "Doubao",
         fields: [
-          {
-            key: "endpoint",
-            type: "url",
-            label: "Endpoint",
-            required: true,
-            default: FLASH_ENDPOINT,
-            env: ["TOAS_DOUBAO_ENDPOINT", "DOUBAO_ASR_ENDPOINT"]
-          },
-          {
-            key: "key",
-            type: "secret",
-            label: "API key",
-            required: true,
-            env: ["TOAS_DOUBAO_API_KEY", "DOUBAO_ASR_API_KEY"]
-          }
+          { key: "endpoint", type: "url", label: "Endpoint", required: true, default: FLASH_ENDPOINT, env: ["TOAS_DOUBAO_ENDPOINT", "DOUBAO_ASR_ENDPOINT"] },
+          { key: "key", type: "secret", label: "API key", required: true, env: ["TOAS_DOUBAO_API_KEY", "DOUBAO_ASR_API_KEY"] }
         ],
-        selectionFields: [
-          {
-            key: "model",
-            type: "string",
-            label: "Model",
-            required: true
-          }
-        ],
+        selectionFields: [{ key: "model", type: "string", label: "Model", required: true }],
         support: { inputs: ["audio"], instructions: false },
         defaults: { audio: { model: "volc.bigasr.auc_turbo" } }
       }
     });
   }
   resolveSelection({ providerValues, values }) {
-    const issues = [];
     const endpoint = providerValues.endpoint?.trim();
-    if (endpoint && !endpoint.startsWith("https://")) {
-      issues.push({
-        path: "providers.doubao.endpoint",
-        code: "invalid",
-        message: "Doubao endpoint must use https"
-      });
-    }
+    const issues = endpoint && !endpoint.startsWith("https://") ? [{ path: "providers.doubao.endpoint", code: "invalid", message: "Doubao endpoint must use https" }] : [];
     const model = values.model?.trim() || "";
     return {
       input: "audio",
@@ -241,7 +210,6 @@ class DoubaoProcessor {
     if (input.kind !== "audio") {
       throw processingError("configuration", "Doubao processing requires audio input");
     }
-    const contextText = this._provider.contextText(context);
     const request = {
       model_name: "bigmodel",
       enable_itn: true,
@@ -249,12 +217,10 @@ class DoubaoProcessor {
       enable_ddc: false,
       enable_speaker_info: false
     };
+    const contextText = this._provider.contextText(context);
     if (contextText.trim()) {
       request.corpus = {
-        context: JSON.stringify({
-          context_type: "dialog_ctx",
-          context_data: [{ text: contextText }]
-        })
+        context: JSON.stringify({ context_type: "dialog_ctx", context_data: [{ text: contextText }] })
       };
     }
     const clientRequestId = createRequestId();
@@ -268,96 +234,54 @@ class DoubaoProcessor {
         "X-Api-Request-Id": clientRequestId,
         "X-Api-Sequence": "-1"
       },
-      body: encodeBody({
-        user: { uid: "toas" },
-        audio: { data: input.base64 },
-        request
-      })
+      body: encodeJson({ user: { uid: "toas" }, audio: { data: input.base64 }, request })
     }, signal);
-    if (signal?.aborted) {
+    if (signal?.aborted)
       throw cancelledError();
-    }
     const logId = responseHeader(response.headers, "x-tt-logid");
     if (response.status < 200 || response.status >= 300) {
-      throw withLogId(serviceErrorFromHttpStatus(response.status, "Doubao", doubaoHttpErrorDetail(response.body)), logId);
+      const error = serviceErrorFromHttpStatus(response.status, "Doubao", tryDecodeJson(response.body)?.error?.message ?? "");
+      const safeLogId = safeHeader(logId);
+      if (safeLogId)
+        error.message = `${error.message} [logid ${safeLogId}]`;
+      throw error;
     }
     const statusCode = responseHeader(response.headers, "x-api-status-code");
-    if (!statusCode) {
+    if (!statusCode)
       throw processingError("invalid-response", "Doubao response is missing X-Api-Status-Code");
-    }
-    if (statusCode === "20000003") {
+    if (statusCode === "20000003")
       throw processingError("no-text", "No speech was recognized");
-    }
     if (statusCode !== "20000000") {
       const message = safeHeader(responseHeader(response.headers, "x-api-message"));
       const logSuffix = logId ? ` [logid ${safeHeader(logId)}]` : "";
       throw processingError("service", `Doubao service error (${safeHeader(statusCode)})${message ? `: ${message}` : ""}${logSuffix}`);
     }
-    const data = decodeBody(response.body);
-    const text = data?.result?.text;
+    const text = decodeJson(response.body)?.result?.text;
     if (typeof text !== "string" || !text.trim()) {
       throw processingError("no-text", "No speech was recognized");
     }
-    return {
-      text: text.trim(),
-      model: this._config.model,
-      usage: null,
-      requestId: logId || clientRequestId,
-      responseId: null
-    };
-  }
-}
-function encodeBody(value) {
-  return encoder.encode(JSON.stringify(value));
-}
-function decodeBody(bytes) {
-  if (!bytes || bytes.length === 0) {
-    throw processingError("invalid-response", "The service returned an empty body");
-  }
-  try {
-    return JSON.parse(decoder.decode(bytes));
-  } catch {
-    throw processingError("invalid-response", "The service returned invalid JSON");
-  }
-}
-function doubaoHttpErrorDetail(bodyBytes) {
-  try {
-    return JSON.parse(decoder.decode(bodyBytes))?.error?.message ?? "";
-  } catch {
-    return "";
+    return { text: text.trim(), model: this._config.model, usage: null, requestId: logId || clientRequestId, responseId: null };
   }
 }
 function responseHeader(headers, name) {
   const target = name.toLowerCase();
   for (const [key, value] of Object.entries(headers || {})) {
-    if (key.toLowerCase() === target) {
+    if (key.toLowerCase() === target)
       return String(value);
-    }
   }
   return "";
 }
 function safeHeader(value) {
   return String(value ?? "").replace(/[\p{Cc}]/gu, " ").trim().slice(0, 120);
 }
-function withLogId(error, logId) {
-  const safeLogId = safeHeader(logId);
-  if (safeLogId) {
-    error.message = `${error.message} [logid ${safeLogId}]`;
-  }
-  return error;
-}
 function createRequestId() {
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (char) => {
-    const random = Math.floor(Math.random() * 16);
-    const value = char === "x" ? random : random & 3 | 8;
-    return value.toString(16);
+    const r = Math.floor(Math.random() * 16);
+    return (char === "x" ? r : r & 3 | 8).toString(16);
   });
 }
 
 // ../core/providers/chat-completions.js
-var encoder2 = new TextEncoder;
-var decoder2 = new TextDecoder;
-
 class ChatCompletionsProcessor {
   constructor(provider, config, apiKey, runtime) {
     this._provider = provider;
@@ -367,10 +291,10 @@ class ChatCompletionsProcessor {
     this._runtime = runtime;
   }
   _refineMessages({ transcript, context, instructions }) {
-    const prompt = this._provider.composeRefinePrompt({ transcript, context, instructions });
+    const { systemPrompt, userPrompt } = this._provider.composeRefinePrompt({ transcript, context, instructions });
     return [
-      { role: "system", content: prompt.systemPrompt },
-      { role: "user", content: prompt.userPrompt }
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt }
     ];
   }
   async _send(requestBody, signal) {
@@ -381,31 +305,29 @@ class ChatCompletionsProcessor {
         "Content-Type": "application/json",
         Authorization: `Bearer ${this._apiKey}`
       },
-      body: encodeBody2(requestBody)
+      body: encodeJson(requestBody)
     }, signal);
-    if (signal?.aborted) {
+    if (signal?.aborted)
       throw cancelledError();
-    }
     if (response.status < 200 || response.status >= 300) {
-      throw serviceErrorFromHttpStatus(response.status, this._label, chatCompletionsErrorDetail(response.body));
+      const detail = tryDecodeJson(response.body)?.error?.message ?? "";
+      throw serviceErrorFromHttpStatus(response.status, this._label, detail);
     }
-    return decodeBody2(response.body);
+    return decodeJson(response.body);
   }
 }
 function extractContent(data) {
   const content = data?.choices?.[0]?.message?.content;
-  if (typeof content === "string") {
+  if (typeof content === "string")
     return content;
-  }
   if (Array.isArray(content)) {
     return content.map((part) => typeof part === "string" ? part : part?.text).filter(Boolean).join("");
   }
   return "";
 }
 function normalizeUsage(usage) {
-  if (!usage) {
+  if (!usage)
     return null;
-  }
   return {
     inputTokens: usage.prompt_tokens ?? null,
     outputTokens: usage.completion_tokens ?? null,
@@ -414,35 +336,12 @@ function normalizeUsage(usage) {
 }
 function normalizeChatCompletionsUrl(endpoint) {
   const base = String(endpoint ?? "").replace(/\/+$/, "");
-  if (base.endsWith("/chat/completions")) {
-    return base;
-  }
-  return `${base}/chat/completions`;
-}
-function encodeBody2(value) {
-  return encoder2.encode(JSON.stringify(value));
-}
-function decodeBody2(bytes) {
-  if (!bytes || bytes.length === 0) {
-    throw processingError("invalid-response", "The service returned an empty body");
-  }
-  try {
-    return JSON.parse(decoder2.decode(bytes));
-  } catch {
-    throw processingError("invalid-response", "The service returned invalid JSON");
-  }
-}
-function chatCompletionsErrorDetail(bodyBytes) {
-  try {
-    return JSON.parse(decoder2.decode(bodyBytes))?.error?.message ?? "";
-  } catch {
-    return "";
-  }
+  return base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
 }
 
 // ../core/providers/mimo.js
+var DEFAULT_ENDPOINT = "https://api.xiaomimimo.com/v1";
 var AUDIO_CAPABILITIES = { inputs: ["audio"], instructions: false, context: false };
-var TEXT_CAPABILITIES = { inputs: ["text"], instructions: true, context: true };
 
 class MimoProvider extends Provider {
   constructor() {
@@ -454,9 +353,9 @@ class MimoProvider extends Provider {
           {
             key: "endpoint",
             type: "url",
-            label: "Service base URL",
+            label: "Endpoint",
             required: true,
-            default: "https://api.xiaomimimo.com/v1",
+            default: DEFAULT_ENDPOINT,
             env: ["TOAS_MIMO_ENDPOINT", "MIMO_ENDPOINT"]
           },
           {
@@ -468,53 +367,35 @@ class MimoProvider extends Provider {
           }
         ],
         selectionFields: [
-          {
-            key: "model",
-            type: "string",
-            label: "Model",
-            required: true,
-            inputs: ["audio"]
-          },
-          {
-            key: "model",
-            type: "string",
-            label: "Model",
-            required: true,
-            inputs: ["text"]
-          },
-          {
-            key: "thinking",
-            type: "string",
-            label: "Thinking",
-            inputs: ["text"],
-            advanced: true,
-            choices: [
-              { value: "off", label: "Off" },
-              { value: "default", label: "Provider default" }
-            ]
-          },
-          { key: "language", type: "string", label: "Language", inputs: ["audio"] }
+          { key: "model", type: "string", label: "Model", required: true },
+          { key: "language", type: "string", label: "Language" }
         ],
-        support: { inputs: ["audio", "text"], instructions: true },
+        support: { inputs: ["audio"], instructions: false },
         defaults: {
-          audio: { model: "mimo-v2.5-asr", language: "auto" },
-          text: { model: "mimo-v2.6-flash", thinking: "off" }
+          audio: { model: "mimo-v2.5-asr", language: "auto" }
         }
       }
     });
   }
-  resolveSelection({ providerValues, values, role = "primary" }) {
-    const input = role === "refine" ? "text" : "audio";
+  resolveSelection({ providerValues, values }) {
+    const endpoint = providerValues.endpoint?.trim() || "";
+    const issues = [];
+    if (endpoint && !endpoint.startsWith("https://")) {
+      issues.push({
+        path: "providers.mimo.endpoint",
+        code: "invalid",
+        message: "MiMo endpoint must use https"
+      });
+    }
     return {
-      input,
+      input: "audio",
       config: {
-        endpoint: providerValues.endpoint?.trim(),
+        endpoint,
         model: values.model?.trim() || "",
-        input,
-        ...input === "audio" ? { language: values.language?.trim() || "auto" } : { thinking: values.thinking === "default" ? "default" : "off" }
+        language: values.language?.trim() || "auto"
       },
-      capabilities: input === "audio" ? AUDIO_CAPABILITIES : TEXT_CAPABILITIES,
-      issues: []
+      capabilities: AUDIO_CAPABILITIES,
+      issues
     };
   }
   createProcessor(config, secrets, runtime) {
@@ -524,16 +405,13 @@ class MimoProvider extends Provider {
 var mimoProvider = new MimoProvider;
 
 class MimoProcessor extends ChatCompletionsProcessor {
-  constructor(provider, config, apiKey, runtime) {
-    super(provider, config, apiKey, runtime);
-  }
-  async process({ input, context, instructions, signal }) {
-    let messages;
-    if (this._config.input === "audio") {
-      if (input.kind !== "audio") {
-        throw processingError("configuration", "This MiMo selection requires audio input");
-      }
-      messages = [
+  async process({ input, signal }) {
+    if (input.kind !== "audio") {
+      throw processingError("configuration", "MiMo processing requires audio input");
+    }
+    const requestBody = {
+      model: this._config.model,
+      messages: [
         {
           role: "user",
           content: [
@@ -543,28 +421,14 @@ class MimoProcessor extends ChatCompletionsProcessor {
             }
           ]
         }
-      ];
-    } else {
-      if (input.kind !== "text") {
-        throw processingError("configuration", "This MiMo selection requires text input");
-      }
-      messages = this._refineMessages({
-        transcript: input.text,
-        context,
-        instructions
-      });
-    }
-    const requestBody = {
-      model: this._config.model,
-      messages,
-      ...this._config.input === "text" && this._config.thinking === "off" ? { thinking: { type: "disabled" } } : {},
-      ...this._config.input === "audio" ? { asr_options: { language: this._config.language ?? "auto" } } : {},
+      ],
+      asr_options: { language: this._config.language ?? "auto" },
       stream: false
     };
     const data = await this._send(requestBody, signal);
     const text = extractContent(data);
     if (!text.trim()) {
-      throw processingError("no-text", this._config.input === "audio" ? "No speech was recognized" : "MiMo text processing returned no text");
+      throw processingError("no-text", "No speech was recognized");
     }
     return {
       text: text.trim(),
@@ -576,108 +440,72 @@ class MimoProcessor extends ChatCompletionsProcessor {
   }
 }
 
-// ../core/providers/openai.js
+// ../core/providers/openai-compatible.js
+var HTTP_URL_PATTERN = /^https?:\/\/.+/i;
+
 class OpenAICompatibleProvider extends Provider {
-  constructor({ id, label, endpointDefault = undefined, endpointEnv, keyEnv, modelDefault = undefined }) {
+  constructor() {
     super({
-      id,
+      id: "openai-compatible",
       manifest: {
-        label,
+        label: "OpenAI-compatible",
         fields: [
           {
-            key: "endpoint",
+            key: "baseUrl",
             type: "url",
-            label: "Service base URL",
+            label: "Base URL",
             required: true,
-            ...endpointDefault !== undefined ? { default: endpointDefault } : {},
-            env: endpointEnv
+            env: ["TOAS_REFINE_BASE_URL", "TOAS_OPENAI_COMPATIBLE_ENDPOINT"]
           },
           {
             key: "key",
             type: "secret",
             label: "API key",
             required: true,
-            env: keyEnv
+            env: ["TOAS_REFINE_API_KEY", "TOAS_OPENAI_COMPATIBLE_API_KEY"]
           }
         ],
         selectionFields: [
           { key: "model", type: "string", label: "Model", required: true },
           {
-            key: "thinking",
+            key: "reasoningEffort",
             type: "string",
-            label: "Thinking",
-            subtitle: id === "openai" ? "Only models supporting none can disable reasoning." : "Uses reasoning_effort: none; the endpoint must support it.",
-            inputs: ["text"],
-            advanced: true,
+            label: "Reasoning",
             choices: [
-              { value: "off", label: "Off" },
-              { value: "default", label: "Provider default" }
+              { value: "default", label: "Provider default" },
+              { value: "none", label: "Off" }
             ]
           }
         ],
         support: { inputs: ["text"], instructions: true },
-        defaults: {
-          text: {
-            ...modelDefault ? { model: modelDefault } : {},
-            thinking: id === "openai-compatible" ? "default" : "off"
-          }
-        }
+        defaults: { text: { reasoningEffort: "default" } }
       }
     });
   }
   resolveSelection({ providerValues, values }) {
-    const model = values.model?.trim();
-    const storedThinking = values.thinking ?? (this.id === "openai-compatible" ? "default" : "off");
-    const requestedThinking = storedThinking === "off" ? "off" : "default";
-    const canDisableThinking = this.id === "openai-compatible" || supportsOpenAIReasoningNone(model);
+    const endpoint = providerValues.baseUrl?.trim() || "";
+    const model = values.model?.trim() || "";
+    const reasoningEffort = values.reasoningEffort === "none" ? "none" : "default";
+    const issues = [];
+    if (endpoint && !HTTP_URL_PATTERN.test(endpoint)) {
+      issues.push({
+        path: "providers.openai-compatible.baseUrl",
+        code: "invalid",
+        message: "Base URL must use http or https"
+      });
+    }
     return {
       input: "text",
-      config: {
-        endpoint: providerValues.endpoint?.trim(),
-        model,
-        thinking: canDisableThinking ? requestedThinking : "default"
-      },
-      capabilities: textCapabilities(),
-      issues: []
+      config: { endpoint, model, reasoningEffort },
+      capabilities: { inputs: ["text"], instructions: true, context: true },
+      issues
     };
   }
   createProcessor(config, secrets, runtime) {
     return new OpenAICompatibleProcessor(this, config, secrets.key, runtime);
   }
 }
-var openaiProvider = new OpenAICompatibleProvider({
-  id: "openai",
-  label: "OpenAI",
-  endpointDefault: "https://api.openai.com/v1",
-  endpointEnv: ["TOAS_OPENAI_ENDPOINT", "OPENAI_API_BASE"],
-  keyEnv: ["TOAS_OPENAI_API_KEY", "OPENAI_API_KEY"],
-  modelDefault: "gpt-4o-mini"
-});
-var openaiCompatibleProvider = new OpenAICompatibleProvider({
-  id: "openai-compatible",
-  label: "OpenAI-compatible",
-  endpointEnv: ["TOAS_OPENAI_COMPATIBLE_ENDPOINT"],
-  keyEnv: ["TOAS_OPENAI_COMPATIBLE_API_KEY"]
-});
-var OPENAI_REASONING_NONE_PREFIXES = [
-  "gpt-5.",
-  "gpt-6.1-terra",
-  "gpt-6-sol",
-  "gpt-6-luna"
-];
-var OPENAI_REASONING_NONE_EXCLUDED_VARIANTS = new Set(["pro", "codex", "cyber"]);
-function supportsOpenAIReasoningNone(model) {
-  if (typeof model !== "string")
-    return false;
-  const modelId = model.trim().toLowerCase();
-  if (!modelId || modelId.split("-").some((part) => OPENAI_REASONING_NONE_EXCLUDED_VARIANTS.has(part))) {
-    return false;
-  }
-  return OPENAI_REASONING_NONE_PREFIXES.some((prefix) => modelId.startsWith(prefix));
-}
-function textCapabilities() {
-  return { inputs: ["text"], instructions: true, context: true };
-}
+var openaiCompatibleProvider = new OpenAICompatibleProvider;
 
 class OpenAICompatibleProcessor extends ChatCompletionsProcessor {
   async process({ input, context, instructions, signal }) {
@@ -691,7 +519,7 @@ class OpenAICompatibleProcessor extends ChatCompletionsProcessor {
         context,
         instructions
       }),
-      ...this._config.thinking === "off" ? { reasoning_effort: "none" } : {},
+      ...this._config.reasoningEffort === "none" ? { reasoning_effort: "none" } : {},
       stream: false
     }, signal);
     const text = extractContent(data);
@@ -709,9 +537,7 @@ class OpenAICompatibleProcessor extends ChatCompletionsProcessor {
 }
 
 // ../core/providers/qwen.js
-var encoder3 = new TextEncoder;
-var decoder3 = new TextDecoder;
-var DEFAULT_ENDPOINT = "https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation";
+var DEFAULT_ENDPOINT2 = "https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation";
 var CONTEXT_MESSAGE_LIMIT = 400;
 var CONTEXT_MESSAGE_COUNT = 5;
 var CONTEXT_BREAK_CHARS = /[\s,.;:!?，。；：！？、]/;
@@ -742,20 +568,8 @@ class QwenProvider extends Provider {
       manifest: {
         label: "Qwen",
         fields: [
-          {
-            key: "endpoint",
-            type: "url",
-            label: "Endpoint",
-            default: DEFAULT_ENDPOINT,
-            env: ["TOAS_QWEN_ENDPOINT", "DASHSCOPE_ENDPOINT"]
-          },
-          {
-            key: "key",
-            type: "secret",
-            label: "API key",
-            required: true,
-            env: ["TOAS_QWEN_API_KEY", "QWEN_API_KEY", "DASHSCOPE_API_KEY"]
-          }
+          { key: "endpoint", type: "url", label: "Endpoint", default: DEFAULT_ENDPOINT2, env: ["TOAS_QWEN_ENDPOINT", "DASHSCOPE_ENDPOINT"] },
+          { key: "key", type: "secret", label: "API key", required: true, env: ["TOAS_QWEN_API_KEY", "QWEN_API_KEY", "DASHSCOPE_API_KEY"] }
         ],
         selectionFields: [{ key: "model", type: "string", label: "Model", required: true }],
         support: { inputs: ["audio"], instructions: false },
@@ -764,19 +578,17 @@ class QwenProvider extends Provider {
     });
   }
   resolveSelection({ providerValues, values }) {
-    const endpoint = providerValues.endpoint?.trim() || DEFAULT_ENDPOINT;
-    const issues = [];
-    if (!endpoint.startsWith("https://")) {
-      issues.push({
-        path: "providers.qwen.endpoint",
-        code: "invalid",
-        message: "Qwen endpoint must use https"
-      });
-    }
+    const endpoint = providerValues.endpoint?.trim() || DEFAULT_ENDPOINT2;
+    const issues = endpoint.startsWith("https://") ? [] : [{ path: "providers.qwen.endpoint", code: "invalid", message: "Qwen endpoint must use https" }];
     return {
       input: "audio",
       config: { endpoint, model: values.model?.trim() || "" },
-      capabilities: { inputs: ["audio"], instructions: false, context: true },
+      capabilities: {
+        inputs: ["audio"],
+        instructions: false,
+        context: true,
+        contextMaxChars: CONTEXT_MESSAGE_LIMIT * CONTEXT_MESSAGE_COUNT
+      },
       issues
     };
   }
@@ -799,17 +611,16 @@ class QwenProcessor {
     }
     const messages = [];
     const contextText = this._provider.contextText(context);
-    if (contextText.trim()) {
+    if (contextText.trim())
       messages.push(...contextMessages(contextText));
-    }
     messages.push({
       role: "user",
       content: [{ type: "input_audio", input_audio: { data: `data:${input.mimeType};base64,${input.base64}` } }]
     });
-    const parameters = { format: audioFormat(input.mimeType) };
-    const sampleRate = normalizeSampleRate(input.sampleRate);
-    if (sampleRate) {
-      parameters.sample_rate = String(sampleRate);
+    const parameters = { format: AUDIO_FORMATS[String(input.mimeType ?? "").split(";")[0].trim().toLowerCase()] ?? "wav" };
+    const rate = Number(input.sampleRate);
+    if (Number.isFinite(rate) && rate > 0) {
+      parameters.sample_rate = String(Math.round(rate));
     }
     const response = await this._runtime.transport.send({
       method: "POST",
@@ -819,37 +630,19 @@ class QwenProcessor {
         Authorization: `Bearer ${this._apiKey}`,
         "X-DashScope-SSE": "disable"
       },
-      body: encoder3.encode(JSON.stringify({
-        model: this._config.model,
-        input: { messages },
-        parameters
-      }))
+      body: encodeJson({ model: this._config.model, input: { messages }, parameters })
     }, signal);
     if (signal?.aborted)
       throw cancelledError();
     if (response.status < 200 || response.status >= 300) {
-      const detail = errorDetail(response.body);
-      if (detail.includes("ASR_RESPONSE_HAVE_NO_WORDS")) {
-        throw processingError("no-text", "No speech was recognized");
-      }
-      if (detail.includes("AllocationQuota.FreeTierOnly")) {
-        throw processingError("quota", "Qwen free-tier-only limit reached. Disable Free Quota Only in Model Studio to use paid calls.", response.status);
-      }
-      if (/Arrearage|in good standing/i.test(detail)) {
-        throw processingError("quota", "Qwen account is not in good standing. Check billing and account balance.", response.status);
-      }
-      if (/AllocationQuota|insufficient_quota/i.test(detail)) {
-        throw processingError("quota", `Qwen quota limit reached: ${detail.slice(0, 200)}`, response.status);
-      }
-      throw serviceErrorFromHttpStatus(response.status, "Qwen", detail);
+      throw classifyQwenError(response.status, response.body);
     }
-    const data = decodeBody3(response.body);
-    const text = recognizedText(data?.output);
-    if (!text.trim()) {
+    const data = decodeJson(response.body);
+    const text = recognizedText(data?.output).trim();
+    if (!text)
       throw processingError("no-text", "No speech was recognized");
-    }
     return {
-      text: text.trim(),
+      text,
       model: this._config.model,
       usage: data?.usage ? {
         inputTokens: data.usage.input_tokens ?? null,
@@ -861,21 +654,32 @@ class QwenProcessor {
     };
   }
 }
+function classifyQwenError(status, body) {
+  const payload = tryDecodeJson(body);
+  const code = payload?.code ?? payload?.error?.code ?? "";
+  const message = payload?.message ?? payload?.error?.message ?? (typeof payload?.error === "string" ? payload.error : "");
+  const detail = [code, message].filter(Boolean).join(" ").slice(0, 500);
+  if (detail.includes("ASR_RESPONSE_HAVE_NO_WORDS"))
+    return processingError("no-text", "No speech was recognized");
+  if (detail.includes("AllocationQuota.FreeTierOnly")) {
+    return processingError("quota", "Qwen free-tier-only limit reached. Disable Free Quota Only in Model Studio to use paid calls.", status);
+  }
+  if (/Arrearage|in good standing/i.test(detail)) {
+    return processingError("quota", "Qwen account is not in good standing. Check billing and account balance.", status);
+  }
+  if (/AllocationQuota|insufficient_quota/i.test(detail)) {
+    return processingError("quota", `Qwen quota limit reached: ${detail.slice(0, 200)}`, status);
+  }
+  return serviceErrorFromHttpStatus(status, "Qwen", detail);
+}
 function recognizedText(output) {
-  if (!output || typeof output !== "object") {
+  if (!output || typeof output !== "object")
     return "";
-  }
-  const direct = [
-    output.text,
-    output.sentence?.text,
-    output.output?.text,
-    output.output?.sentence?.text
-  ].find((value) => typeof value === "string" && value.trim());
-  if (direct) {
+  const direct = [output.text, output.sentence?.text, output.output?.text, output.output?.sentence?.text].find((value) => typeof value === "string" && value.trim());
+  if (direct)
     return direct;
-  }
   const sentences = Array.isArray(output.sentences) ? output.sentences : Array.isArray(output.output?.sentences) ? output.output.sentences : [];
-  return sentences.map((sentence) => typeof sentence?.text === "string" ? sentence.text : "").join("");
+  return sentences.map((s) => typeof s?.text === "string" ? s.text : "").join("");
 }
 function contextMessages(text) {
   const chars = Array.from(text);
@@ -883,61 +687,23 @@ function contextMessages(text) {
   let offset = 0;
   while (offset < chars.length && messages.length < CONTEXT_MESSAGE_COUNT) {
     const remaining = chars.length - offset;
-    let end;
-    if (remaining <= CONTEXT_MESSAGE_LIMIT) {
-      end = chars.length;
-    } else if (messages.length === CONTEXT_MESSAGE_COUNT - 1) {
-      end = offset + CONTEXT_MESSAGE_LIMIT;
-    } else {
-      end = preferredBreak(chars, offset, offset + CONTEXT_MESSAGE_LIMIT);
-    }
-    messages.push({
-      role: "user",
-      content: [{ type: "input_text", text: chars.slice(offset, end).join("") }]
-    });
+    let end = remaining <= CONTEXT_MESSAGE_LIMIT ? chars.length : messages.length === CONTEXT_MESSAGE_COUNT - 1 ? offset + CONTEXT_MESSAGE_LIMIT : preferredBreak(chars, offset, offset + CONTEXT_MESSAGE_LIMIT);
+    messages.push({ role: "user", content: [{ type: "input_text", text: chars.slice(offset, end).join("") }] });
     offset = end;
   }
   return messages;
 }
 function preferredBreak(chars, start, end) {
   const minimum = start + Math.floor((end - start) * 0.75);
-  for (let index = end;index > minimum; index--) {
-    if (CONTEXT_BREAK_CHARS.test(chars[index - 1])) {
-      return index;
-    }
+  for (let i = end;i > minimum; i--) {
+    if (CONTEXT_BREAK_CHARS.test(chars[i - 1]))
+      return i;
   }
   return end;
 }
-function audioFormat(mimeType) {
-  const normalized = String(mimeType ?? "").split(";")[0].trim().toLowerCase();
-  return AUDIO_FORMATS[normalized] ?? "wav";
-}
-function normalizeSampleRate(value) {
-  const rate = typeof value === "string" ? Number(value) : value;
-  return Number.isFinite(rate) && rate > 0 ? Math.round(rate) : null;
-}
-function decodeBody3(bytes) {
-  if (!bytes?.length)
-    throw processingError("invalid-response", "The service returned an empty body");
-  try {
-    return JSON.parse(decoder3.decode(bytes));
-  } catch {
-    throw processingError("invalid-response", "The service returned invalid JSON");
-  }
-}
-function errorDetail(bytes) {
-  try {
-    const response = JSON.parse(decoder3.decode(bytes));
-    const code = response?.code ?? response?.error?.code ?? "";
-    const message = response?.message ?? response?.error?.message ?? (typeof response?.error === "string" ? response.error : "");
-    return [code, message].filter(Boolean).join(" ").slice(0, 500);
-  } catch {
-    return "";
-  }
-}
 
 // ../core/providers/registry.js
-var registered = [qwenProvider, doubaoProvider, mimoProvider, openaiProvider, openaiCompatibleProvider];
+var registered = [qwenProvider, doubaoProvider, mimoProvider, openaiCompatibleProvider];
 var providers = new Map;
 for (const provider of registered) {
   if (!(provider instanceof Provider)) {
@@ -1103,6 +869,27 @@ function createAudioInput(input, { fallbackSampleRate = DEFAULT_SAMPLE_RATE } = 
     info
   };
 }
+function createSilentWav(sampleRate = DEFAULT_SAMPLE_RATE, durationMs = 250) {
+  const rate = Number.isFinite(sampleRate) && sampleRate > 0 ? Math.round(sampleRate) : DEFAULT_SAMPLE_RATE;
+  const duration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+  const dataBytes = Math.floor(rate * duration / 1000) * 2;
+  const wav = new Uint8Array(44 + dataBytes);
+  const view = new DataView(wav.buffer);
+  writeAscii(wav, 0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(wav, 8, "WAVE");
+  writeAscii(wav, 12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(wav, 36, "data");
+  view.setUint32(40, dataBytes, true);
+  return wav;
+}
 function toUint8Array(value) {
   if (value instanceof Uint8Array) {
     return value;
@@ -1124,6 +911,11 @@ function ascii(bytes, offset, length) {
     value += String.fromCharCode(bytes[offset + index]);
   }
   return value;
+}
+function writeAscii(bytes, offset, value) {
+  for (let index = 0;index < value.length; index += 1) {
+    bytes[offset + index] = value.charCodeAt(index);
+  }
 }
 
 // src/composer.js
@@ -1164,13 +956,16 @@ function computeInsertion({ text = "", selection = null, words = "" } = {}) {
 
 // ../core/process.js
 async function process({ config, audio, context, secrets, runtime, signal, providers, onStage = null }) {
-  if (signal?.aborted) {
+  if (signal?.aborted)
     throw processingError("cancelled", "Processing was cancelled");
-  }
-  validateConfigShape(config);
-  if (!providers) {
+  if (!config || typeof config !== "object")
+    throw processingError("configuration", "Processing configuration is missing");
+  if (!config.primary?.provider)
+    throw processingError("configuration", "A primary provider is required");
+  if (config.refine?.enabled && !config.refine.provider)
+    throw processingError("configuration", "A refine provider is required");
+  if (!providers)
     throw processingError("configuration", "Provider registry is missing");
-  }
   const contextSnapshot = normalizeContext(context);
   const primary = createStep({
     providers,
@@ -1180,116 +975,107 @@ async function process({ config, audio, context, secrets, runtime, signal, provi
     secrets,
     runtime
   });
-  const primaryTrace = traceFor({ resolved: primary, context: contextSnapshot });
-  if (!config.refine.enabled) {
-    return await runPrimary({ primary, primaryTrace, audio, context: contextSnapshot, runtime, signal });
-  }
-  return await runRefine({
-    primary,
-    primaryTrace,
-    refineConfig: config.refine,
-    audio,
+  const primaryTrace = createTrace({
+    role: "primary",
+    provider: primary.providerId,
+    model: primary.config?.model ?? null,
     context: contextSnapshot,
-    secrets,
-    runtime,
-    signal,
-    providers,
-    providerValues: config.providers?.[config.refine.provider] || {},
-    onStage
+    capabilities: primary.capabilities
   });
-}
-function validateConfigShape(config) {
-  if (!config || typeof config !== "object") {
-    throw processingError("configuration", "Processing configuration is missing");
+  const primaryText = await executeStep({
+    step: primary,
+    trace: primaryTrace,
+    input: audio,
+    context: contextSnapshot,
+    instructions: null,
+    runtime,
+    signal
+  });
+  if (!config.refine?.enabled) {
+    return { text: primaryText, trace: [primaryTrace], warning: null };
   }
-  if (!config.primary?.provider) {
-    throw processingError("configuration", "A primary provider is required");
-  }
-  if (config.refine?.enabled && !config.refine.provider) {
-    throw processingError("configuration", "A refine provider is required");
-  }
-}
-async function runPrimary({ primary, primaryTrace, audio, context, runtime, signal }) {
-  assertNotCancelled(signal);
-  const startedAt = runtime.clock.now();
-  try {
-    const result = await primary.processor.process({
-      input: audio,
-      context: filterContext(context, primary.capabilities),
-      instructions: null,
-      signal
-    });
-    primaryTrace.elapsedMs = runtime.clock.now() - startedAt;
-    recordTraceMeta(primaryTrace, result);
-    requireText(result, "primary");
-    primaryTrace.text = result.text;
-    return { text: result.text, trace: [primaryTrace], warning: null };
-  } catch (error) {
-    if (signal?.aborted) {
-      throw processingError("cancelled", "Processing was cancelled");
-    }
-    const failed = failedTrace(primaryTrace, error, runtime.clock.now() - startedAt);
-    error.trace = [failed];
-    throw error;
-  }
-}
-async function runRefine({ primary, primaryTrace, refineConfig, audio, context, secrets, runtime, signal, providers, providerValues, onStage }) {
-  const primaryResult = await runPrimary({ primary, primaryTrace, audio, context, runtime, signal });
-  assertNotCancelled(signal);
+  if (signal?.aborted)
+    throw processingError("cancelled", "Processing was cancelled");
   onStage?.("refine");
   const startedAt = runtime.clock.now();
-  let refineTrace = pendingRefineTrace(refineConfig);
+  let refineTrace = createTrace({
+    role: "refine",
+    provider: config.refine.provider,
+    model: config.refine.values?.model ?? null
+  });
   try {
     const refine = createStep({
       providers,
-      selection: { provider: refineConfig.provider, values: refineConfig.values },
-      providerValues,
+      selection: { provider: config.refine.provider, values: config.refine.values },
+      providerValues: config.providers?.[config.refine.provider] || {},
       role: "refine",
       secrets,
       runtime
     });
-    refineTrace = traceFor({ resolved: refine, context });
-    refineTrace.input = "text";
-    const result = await refine.processor.process({
-      input: { kind: "text", text: primaryResult.text },
-      context: filterContext(context, refine.capabilities),
-      instructions: refineConfig.instructions || "",
-      signal
+    refineTrace = createTrace({
+      role: "refine",
+      provider: refine.providerId,
+      model: refine.config?.model ?? null,
+      context: contextSnapshot,
+      capabilities: refine.capabilities
     });
-    refineTrace.elapsedMs = runtime.clock.now() - startedAt;
-    recordTraceMeta(refineTrace, result);
-    requireText(result, "refine");
-    refineTrace.text = result.text;
-    return { text: result.text, trace: [primaryTrace, refineTrace], warning: null };
+    const refinedText = await executeStep({
+      step: refine,
+      trace: refineTrace,
+      input: { kind: "text", text: primaryText },
+      context: contextSnapshot,
+      instructions: config.refine.instructions || "",
+      runtime,
+      signal,
+      startedAt
+    });
+    return { text: refinedText, trace: [primaryTrace, refineTrace], warning: null };
   } catch (error) {
-    if (signal?.aborted) {
+    if (signal?.aborted)
       throw processingError("cancelled", "Processing was cancelled");
-    }
-    const failed = failedTrace(refineTrace, error, runtime.clock.now() - startedAt);
-    if (refineConfig.onError === "abort") {
+    const failed = error.trace?.[0] ?? failTrace(refineTrace, error, runtime.clock.now() - startedAt);
+    if (config.refine.onError === "abort") {
       error.trace = [primaryTrace, failed];
       throw error;
     }
     return {
-      text: primaryResult.text,
+      text: primaryText,
       trace: [primaryTrace, failed],
-      warning: {
-        type: "refine-failed",
-        provider: refineConfig.provider,
-        message: safeMessage(error)
-      }
+      warning: { type: "refine-failed", provider: config.refine.provider, message: safeMessage(error) }
     };
+  }
+}
+async function executeStep({ step, trace, input, context, instructions, runtime, signal, startedAt = runtime.clock.now() }) {
+  if (signal?.aborted)
+    throw processingError("cancelled", "Processing was cancelled");
+  try {
+    const result = await step.processor.process({
+      input,
+      context: filterContext(context, step.capabilities),
+      instructions,
+      signal
+    });
+    trace.elapsedMs = runtime.clock.now() - startedAt;
+    trace.usage = result?.usage ?? null;
+    trace.requestId = result?.requestId ?? null;
+    trace.responseId = result?.responseId ?? null;
+    const text = result?.text?.trim();
+    if (!text) {
+      throw processingError("no-text", step.role === "primary" ? "No speech was recognized" : "No text returned from refine processing");
+    }
+    trace.text = text;
+    return text;
+  } catch (error) {
+    if (signal?.aborted)
+      throw processingError("cancelled", "Processing was cancelled");
+    error.trace = [failTrace(trace, error, runtime.clock.now() - startedAt)];
+    throw error;
   }
 }
 function createStep({ providers, selection, providerValues, role, secrets, runtime }) {
   const resolved = resolveSelection({ providers, selection, providerValues, role, secrets });
   const timeoutMs = runtime.timeoutMsByRole?.[role];
-  const stepRuntime = timeoutMs == null ? runtime : {
-    ...runtime,
-    transport: {
-      send: (request, signal) => runtime.transport.send(request, signal, timeoutMs)
-    }
-  };
+  const stepRuntime = timeoutMs == null ? runtime : { ...runtime, transport: { send: (req, sig) => runtime.transport.send(req, sig, timeoutMs) } };
   return { ...resolved, processor: createProcessor({ resolved, secrets, runtime: stepRuntime }) };
 }
 function inspectSelection({ providers, selection, providerValues = {}, role, secrets = {} }) {
@@ -1305,7 +1091,17 @@ function inspectSelection({ providers, selection, providerValues = {}, role, sec
       issues: [{ message: `Unknown provider: ${String(providerId)}` }]
     };
   }
-  const { providerValues: effectiveProviderValues, secretPresence } = prepareResolveInput(provider.manifest.fields || [], providerId, providerValues, secrets);
+  const effectiveProviderValues = {};
+  const secretPresence = {};
+  for (const field of provider.manifest.fields || []) {
+    if (field.type === "secret") {
+      secretPresence[field.key] = Boolean(secrets[secretKey(providerId, field.key)]);
+    } else if (providerValues[field.key] != null) {
+      effectiveProviderValues[field.key] = providerValues[field.key];
+    } else if (field.default !== undefined) {
+      effectiveProviderValues[field.key] = field.default;
+    }
+  }
   const resolution = provider.resolve({
     providerValues: effectiveProviderValues,
     values: selection.values || {},
@@ -1313,18 +1109,12 @@ function inspectSelection({ providers, selection, providerValues = {}, role, sec
     role
   });
   const issues = [...resolution.issues || []];
-  if (resolution.capabilities && !suitableForRole(resolution.capabilities, role)) {
-    const purpose = role === "primary" ? "primary audio processing" : "refine";
-    issues.push({ message: `Provider ${providerId} selection cannot perform ${purpose}` });
+  const inputs = resolution.capabilities?.inputs || [];
+  const suitable = role === "primary" ? inputs.includes("audio") : role === "refine" && inputs.includes("text") && resolution.capabilities?.instructions;
+  if (resolution.capabilities && !suitable) {
+    issues.push({ message: `Provider ${providerId} selection cannot perform ${role === "primary" ? "primary audio processing" : "refine"}` });
   }
-  return {
-    provider,
-    providerId,
-    role,
-    config: resolution.config,
-    capabilities: resolution.capabilities,
-    issues
-  };
+  return { provider, providerId, role, config: resolution.config, capabilities: resolution.capabilities, issues };
 }
 function resolveSelection(args) {
   const { issues, ...resolved } = inspectSelection(args);
@@ -1335,54 +1125,15 @@ function resolveSelection(args) {
   return resolved;
 }
 function createProcessor({ resolved, secrets = {}, runtime }) {
-  const providerSecrets = collectSecrets(resolved.provider.manifest.fields || [], resolved.providerId, secrets);
-  return resolved.provider.create(resolved.config, providerSecrets, runtime);
-}
-function prepareResolveInput(manifestFields, providerId, providerValues = {}, secrets = {}) {
-  return {
-    providerValues: resolveProviderValues(manifestFields, providerValues),
-    secretPresence: buildSecretPresence(manifestFields, providerId, secrets)
-  };
-}
-function suitableForRole(capabilities, role) {
-  const inputs = capabilities?.inputs || [];
-  return role === "primary" ? inputs.includes("audio") : role === "refine" && inputs.includes("text") && capabilities.instructions;
-}
-function resolveProviderValues(fields, overrides) {
-  const values = {};
-  for (const field of fields) {
-    if (field.type === "secret") {
-      continue;
-    }
-    if (overrides[field.key] != null) {
-      values[field.key] = overrides[field.key];
-    } else if (field.default !== undefined) {
-      values[field.key] = field.default;
-    }
-  }
-  return values;
-}
-function buildSecretPresence(fields, providerId, secrets) {
-  const presence = {};
-  for (const field of fields) {
-    if (field.type === "secret") {
-      presence[field.key] = Boolean(secrets[secretKey(providerId, field.key)]);
-    }
-  }
-  return presence;
-}
-function collectSecrets(fields, providerId, secrets) {
   const collected = {};
-  for (const field of fields) {
-    if (field.type !== "secret") {
+  for (const field of resolved.provider.manifest.fields || []) {
+    if (field.type !== "secret")
       continue;
-    }
-    const key = secretKey(providerId, field.key);
-    if (secrets[key]) {
-      collected[field.key] = secrets[key];
-    }
+    const value = secrets[secretKey(resolved.providerId, field.key)];
+    if (value)
+      collected[field.key] = value;
   }
-  return collected;
+  return resolved.provider.create(resolved.config, collected, runtime);
 }
 function secretKey(providerId, fieldKey) {
   return `providers/${providerId}/${fieldKey}`;
@@ -1391,58 +1142,29 @@ function filterContext(context, capabilities) {
   return capabilities?.context ? context : { text: "" };
 }
 function normalizeContext(context) {
-  if (!context) {
+  const value = context?.text;
+  if (value == null)
     return { text: "" };
-  }
-  const value = context.text;
-  if (value === undefined || value === null) {
-    return { text: "" };
-  }
-  if (typeof value !== "string") {
+  if (typeof value !== "string")
     throw processingError("configuration", "Context text must be a string");
-  }
   return { text: value.trim() };
 }
-function traceFor({ resolved, context }) {
+function createTrace({ role, provider, model, context = null, capabilities = null }) {
   return {
-    role: resolved.role,
-    provider: resolved.providerId,
-    model: resolved.config?.model ?? null,
-    input: "audio",
+    role,
+    provider,
+    model,
+    input: role === "refine" ? "text" : "audio",
     status: "ok",
     elapsedMs: 0,
-    context: contextInUse(context, resolved.capabilities),
+    context: capabilities?.context && context?.text ? ["text"] : [],
     usage: null,
     requestId: null,
     responseId: null,
     text: null
   };
 }
-function pendingRefineTrace(refineConfig) {
-  return {
-    role: "refine",
-    provider: refineConfig.provider,
-    model: refineConfig.values?.model ?? null,
-    input: "text",
-    status: "ok",
-    elapsedMs: 0,
-    context: [],
-    usage: null,
-    requestId: null,
-    responseId: null,
-    text: null
-  };
-}
-function recordTraceMeta(trace, result) {
-  trace.usage = result?.usage ?? null;
-  trace.requestId = result?.requestId ?? null;
-  trace.responseId = result?.responseId ?? null;
-  trace.text = typeof result?.text === "string" ? result.text.trim() : null;
-}
-function contextInUse(context, capabilities) {
-  return capabilities?.context && context.text ? ["text"] : [];
-}
-function failedTrace(trace, error, elapsedMs) {
+function failTrace(trace, error, elapsedMs) {
   return {
     ...trace,
     status: "error",
@@ -1455,20 +1177,9 @@ function safeMessage(error) {
   const message = error?.message ?? String(error);
   return message.length > 300 ? `${message.slice(0, 300)}…` : message;
 }
-function requireText(result, role) {
-  const text = result?.text?.trim();
-  if (!text) {
-    throw processingError("no-text", role === "primary" ? "No speech was recognized" : "No text returned from refine processing");
-  }
-  result.text = text;
-}
-function assertNotCancelled(signal) {
-  if (signal?.aborted) {
-    throw processingError("cancelled", "Processing was cancelled");
-  }
-}
 
 // src/config.js
+var REFINE_PROVIDER_ID = "openai-compatible";
 var DEFAULT_REFINE_INSTRUCTIONS = `Refine the speech transcript into concise, natural written text.
 
 Core rule: improve how the message is expressed without changing what the speaker means.
@@ -1494,63 +1205,99 @@ Output only the refined text, without quotation marks, code fences, labels, or c
 function providerIdsFor(providerRegistry, input, instructions = false) {
   return [...providerRegistry].filter(([, provider]) => provider.supports(input, { instructions })).map(([id]) => id);
 }
+function refineProviderIdFor(providerRegistry) {
+  return providerIdsFor(providerRegistry, "text", true)[0] ?? REFINE_PROVIDER_ID;
+}
 function normalizeProcessingConfig(stored, providerRegistry) {
   const source = isObject(stored) ? stored : {};
-  const primaryProvider = validProvider(source.primary?.provider, providerRegistry, "audio") ?? firstProvider(providerRegistry, "audio");
-  const refineProvider = validProvider(source.refine?.provider, providerRegistry, "text", true) ?? firstProvider(providerRegistry, "text", true);
-  const remembered = {
-    primary: copyObjectMap(source.selectionValues?.primary),
-    refine: copyObjectMap(source.selectionValues?.refine)
-  };
+  const transcriptionProvider = validProvider(source.transcription?.provider, providerRegistry, "audio") ?? firstProvider(providerRegistry, "audio");
+  const providersMap = copyObjectMap(source.transcription?.providers);
+  if (transcriptionProvider) {
+    ensureTranscriptionEntry(providersMap, transcriptionProvider, providerRegistry);
+  }
   return {
-    providers: copyObjectMap(source.providers),
-    selectionValues: remembered,
-    primary: {
-      provider: primaryProvider,
-      values: selectionValues(source.primary?.provider === primaryProvider ? source.primary?.values : remembered.primary[primaryProvider], providerRegistry.get(primaryProvider), "audio")
+    transcription: {
+      provider: transcriptionProvider,
+      providers: providersMap
     },
     refine: {
       enabled: Boolean(source.refine?.enabled),
-      provider: refineProvider,
-      values: selectionValues(source.refine?.provider === refineProvider ? source.refine?.values : remembered.refine[refineProvider], providerRegistry.get(refineProvider), "text"),
+      baseUrl: typeof source.refine?.baseUrl === "string" ? source.refine.baseUrl : "",
+      model: typeof source.refine?.model === "string" ? source.refine.model : "",
+      reasoningEffort: source.refine?.reasoningEffort === "none" ? "none" : "default",
       instructions: typeof source.refine?.instructions === "string" ? source.refine.instructions : DEFAULT_REFINE_INSTRUCTIONS,
       onError: source.refine?.onError === "abort" ? "abort" : "fallback"
     }
   };
 }
-function switchProcessingProvider(config, role, providerId, providerRegistry) {
-  const selection = config[role];
-  const valuesByProvider = config.selectionValues[role];
-  valuesByProvider[selection.provider] = { ...selection.values };
-  selection.provider = providerId;
-  selection.values = selectionValues(valuesByProvider[providerId], providerRegistry.get(providerId), role === "primary" ? "audio" : "text");
-  return config;
+function selectTranscriptionProvider(config, providerId, providerRegistry) {
+  if (!validProvider(providerId, providerRegistry, "audio")) {
+    return null;
+  }
+  config.transcription.provider = providerId;
+  return ensureTranscriptionEntry(config.transcription.providers, providerId, providerRegistry);
 }
-function snapshotProcessingConfig(config, providerRegistry) {
-  const normalized = normalizeProcessingConfig(config, providerRegistry);
-  for (const [providerId, provider] of providerRegistry) {
-    const values = normalized.providers[providerId];
-    if (!values) {
+function toCoreConfig(config, providerRegistry) {
+  const transcriptionId = config.transcription?.provider;
+  const transcriptionProvider = providerRegistry.get(transcriptionId);
+  const record = config.transcription?.providers?.[transcriptionId] || {};
+  const providerValues = {};
+  const selectionValues = { ...transcriptionProvider?.manifest?.defaults?.audio || {} };
+  const providerFieldKeys = new Set;
+  const secretFieldKeys = new Set;
+  for (const field of transcriptionProvider?.manifest?.fields || []) {
+    if (field.type === "secret") {
+      secretFieldKeys.add(field.key);
       continue;
     }
-    for (const field of provider.manifest.fields || []) {
-      if (field.type !== "url") {
-        continue;
-      }
-      const value = values[field.key];
-      if (value != null && !String(value).trim()) {
-        delete values[field.key];
-      }
+    providerFieldKeys.add(field.key);
+    const raw = record[field.key];
+    if (raw != null && !(field.type === "url" && !nonEmpty(raw))) {
+      providerValues[field.key] = raw;
     }
   }
-  return normalized;
+  for (const [key, value] of Object.entries(record)) {
+    if (!providerFieldKeys.has(key) && !secretFieldKeys.has(key)) {
+      selectionValues[key] = value;
+    }
+  }
+  const coreProviders = {};
+  if (transcriptionId) {
+    coreProviders[transcriptionId] = providerValues;
+  }
+  const refineId = refineProviderIdFor(providerRegistry);
+  const refineUrlField = providerRegistry.get(refineId)?.manifest?.fields?.find((field) => field.type === "url");
+  const refineUrl = nonEmpty(config.refine?.baseUrl);
+  if (refineId) {
+    coreProviders[refineId] = {
+      ...coreProviders[refineId] ?? {},
+      ...refineUrl && refineUrlField ? { [refineUrlField.key]: refineUrl } : {}
+    };
+  }
+  return {
+    providers: coreProviders,
+    primary: { provider: transcriptionId, values: selectionValues },
+    refine: {
+      enabled: Boolean(config.refine?.enabled),
+      provider: refineId,
+      values: {
+        model: config.refine?.model ?? "",
+        reasoningEffort: config.refine?.reasoningEffort === "none" ? "none" : "default"
+      },
+      instructions: config.refine?.instructions ?? DEFAULT_REFINE_INSTRUCTIONS,
+      onError: config.refine?.onError === "abort" ? "abort" : "fallback"
+    }
+  };
 }
-function primaryReady(config, providerRegistry, secrets = {}) {
+function snapshotProcessingConfig(storedOrConfig, providerRegistry) {
+  return toCoreConfig(normalizeProcessingConfig(storedOrConfig, providerRegistry), providerRegistry);
+}
+function primaryReady(coreConfig, providerRegistry, secrets = {}) {
   try {
     resolveSelection({
       providers: providerRegistry,
-      selection: config.primary,
-      providerValues: config.providers?.[config.primary?.provider] || {},
+      selection: coreConfig.primary,
+      providerValues: coreConfig.providers?.[coreConfig.primary?.provider] || {},
       role: "primary",
       secrets
     });
@@ -1559,28 +1306,29 @@ function primaryReady(config, providerRegistry, secrets = {}) {
     return false;
   }
 }
-function inspectProcessing(config, providerRegistry, secrets = {}) {
+function inspectProcessing(coreConfig, providerRegistry, secrets = {}) {
   const primary = inspectSelection({
     providers: providerRegistry,
-    selection: config.primary,
-    providerValues: config.providers?.[config.primary?.provider] || {},
+    selection: coreConfig.primary,
+    providerValues: coreConfig.providers?.[coreConfig.primary?.provider] || {},
     role: "primary",
     secrets
   });
   const refine = inspectSelection({
     providers: providerRegistry,
-    selection: config.refine,
-    providerValues: config.providers?.[config.refine?.provider] || {},
+    selection: { provider: coreConfig.refine.provider, values: coreConfig.refine.values },
+    providerValues: coreConfig.providers?.[coreConfig.refine?.provider] || {},
     role: "refine",
     secrets
   });
   return { primary, refine };
 }
-function selectionValues(stored, provider, input) {
-  return {
-    ...provider?.manifest?.defaults?.[input] || {},
-    ...isObject(stored) ? stored : {}
-  };
+function ensureTranscriptionEntry(providersMap, providerId, providerRegistry) {
+  const defaults = providerRegistry.get(providerId)?.manifest?.defaults?.audio || {};
+  const stored = isObject(providersMap[providerId]) ? providersMap[providerId] : {};
+  const merged = { ...defaults, ...stored };
+  providersMap[providerId] = merged;
+  return merged;
 }
 function validProvider(id, providerRegistry, input, instructions = false) {
   const provider = typeof id === "string" ? providerRegistry.get(id) : null;
@@ -1597,6 +1345,9 @@ function copyObjectMap(value) {
 }
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function nonEmpty(value) {
+  return typeof value === "string" ? value.trim() : "";
 }
 
 // src/context.js
@@ -1726,14 +1477,7 @@ class AttemptSignal {
 
 // src/controller.js
 class VoiceInputController {
-  constructor({
-    services,
-    providers,
-    stores,
-    secretStore,
-    runner,
-    onStateChange = () => {}
-  }) {
+  constructor({ services, providers, stores, secretStore, runner, onStateChange = () => {} }) {
     this._services = services;
     this._providers = providers;
     this._stores = stores;
@@ -1744,7 +1488,6 @@ class VoiceInputController {
     this._attempt = null;
     this._starting = false;
     this._disposed = false;
-    this._seq = 0;
     this._idleWaiters = [];
   }
   phase() {
@@ -1754,20 +1497,15 @@ class VoiceInputController {
     return this._phase !== "idle" || this._attempt !== null;
   }
   whenIdle() {
-    if (this._phase === "idle" && !this._attempt && !this._starting) {
+    if (this._phase === "idle" && !this._attempt && !this._starting)
       return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-      this._idleWaiters.push(resolve);
-    });
+    return new Promise((resolve) => this._idleWaiters.push(resolve));
   }
   async toggle() {
-    if (this._disposed) {
+    if (this._disposed)
       return false;
-    }
-    if (this._phase === "recording") {
+    if (this._phase === "recording")
       return this.stop();
-    }
     if (this._phase === "transcribing" || this._phase === "refining") {
       this._showBusy();
       return false;
@@ -1785,76 +1523,60 @@ class VoiceInputController {
     this._starting = true;
     let attempt = null;
     try {
-      const loaded = typeof this._secretStore.isLoaded === "function" ? this._secretStore.isLoaded() : false;
-      if (!loaded) {
+      if (!this._secretStore.isLoaded?.())
         await this._secretStore.ensureLoaded();
-      }
-      if (this._disposed) {
+      if (this._disposed)
         return false;
-      }
-      const config = snapshotProcessingConfig(normalizeProcessingConfig(this._stores.configStore.Get(), this._providers), this._providers);
-      if (!primaryReady(config, this._providers, this._secretStore.snapshot())) {
+      if (!primaryReady(this._snapshotConfig(), this._providers, this._secretStore.snapshot())) {
         this._showNotConfigured();
         return false;
       }
-      if (this._disposed || this._phase !== "idle" || this._attempt) {
+      if (this._disposed || this._phase !== "idle" || this._attempt)
         return false;
-      }
-      const sampleRate = resolveSampleRate(this._stores.audioQualityStore.Get());
-      attempt = {
-        id: ++this._seq,
-        route: normalizeRoute(this._services.App.Route()),
-        signal: new AttemptSignal,
-        handle: null,
-        stopRequested: false,
-        stopping: false,
-        cancelled: false,
-        finished: false,
-        sampleRate,
-        maxSeconds: resolveMaxSeconds(sampleRate),
-        minimumDurationMs: resolveMinimumRecordingDuration(this._stores.minDurationStore.Get())
-      };
+      attempt = this._newAttempt();
       this._attempt = attempt;
       this._setPhase("recording");
     } finally {
       this._starting = false;
-      if (!this._attempt && this._phase === "idle") {
+      if (!this._attempt && this._phase === "idle")
         this._resolveIdleWaiters();
-      }
     }
-    if (!attempt) {
-      return false;
-    }
-    return await this._beginCapture(attempt);
+    return attempt ? await this._beginCapture(attempt) : false;
+  }
+  _newAttempt() {
+    const sampleRate = resolveSampleRate(this._stores.audioQualityStore.Get());
+    return {
+      route: normalizeRoute(this._services.App.Route()),
+      signal: new AttemptSignal,
+      handle: null,
+      stopRequested: false,
+      stopping: false,
+      cancelled: false,
+      finished: false,
+      sampleRate,
+      maxSeconds: resolveMaxSeconds(sampleRate),
+      minimumDurationMs: resolveMinimumRecordingDuration(this._stores.minDurationStore.Get())
+    };
   }
   stop() {
     const attempt = this._attempt;
-    if (!attempt || attempt.finished || this._phase !== "recording") {
+    if (!attempt || attempt.finished || this._phase !== "recording")
       return false;
-    }
     attempt.stopRequested = true;
     this._setPhase("transcribing");
-    if (attempt.handle && !attempt.stopping) {
+    if (attempt.handle && !attempt.stopping)
       this._beginStopCapture(attempt);
-    }
     return true;
   }
   cancel() {
     const attempt = this._attempt;
-    if (!attempt) {
+    if (!attempt)
       return false;
-    }
     attempt.cancelled = true;
     try {
       attempt.signal.abort();
     } catch {}
-    const handle = attempt.handle;
-    attempt.handle = null;
-    if (handle) {
-      try {
-        handle.Cancel?.();
-      } catch {}
-    }
+    this._cancelHandle(attempt);
     attempt.finished = true;
     this._attempt = null;
     this._setPhase("idle");
@@ -1862,9 +1584,8 @@ class VoiceInputController {
   }
   dispose() {
     this._disposed = true;
-    if (this._attempt) {
+    if (this._attempt)
       this.cancel();
-    }
     this._resolveIdleWaiters();
   }
   async _beginCapture(attempt) {
@@ -1877,15 +1598,12 @@ class VoiceInputController {
         maxSeconds: attempt.maxSeconds
       });
     } catch (error) {
-      if (this._isCurrent(attempt)) {
+      if (this._isCurrent(attempt))
         this._fail(attempt, error, "recording");
-      }
       return false;
     }
     if (!this._isCurrent(attempt)) {
-      try {
-        handle?.Cancel?.();
-      } catch {}
+      cancelCaptureHandle(handle);
       return false;
     }
     if (!handle) {
@@ -1893,133 +1611,117 @@ class VoiceInputController {
       return false;
     }
     attempt.handle = handle;
-    if (attempt.stopRequested) {
+    if (attempt.stopRequested)
       this._beginStopCapture(attempt);
-    }
     return true;
   }
   _beginStopCapture(attempt) {
-    if (attempt.stopping || !this._isCurrent(attempt)) {
+    if (attempt.stopping || !this._isCurrent(attempt))
       return;
-    }
     attempt.stopping = true;
     const handle = attempt.handle;
-    const processing = (async () => {
+    (async () => {
       let bytes;
       try {
         bytes = await handle.StopAsync();
       } catch (error) {
-        if (this._isCurrent(attempt)) {
+        if (this._isCurrent(attempt))
           this._fail(attempt, error, "recording");
-        }
         return;
       } finally {
-        if (attempt.handle === handle) {
+        if (attempt.handle === handle)
           attempt.handle = null;
-        }
       }
-      if (!this._isCurrent(attempt)) {
+      if (!this._isCurrent(attempt))
         return;
-      }
       if (this._phase !== "transcribing" && this._phase !== "refining") {
         this._setPhase("transcribing");
       }
-      let info;
-      try {
-        info = parseWav(bytes, { fallbackSampleRate: attempt.sampleRate });
-      } catch (error) {
-        this._fail(attempt, error, "recording");
-        return;
-      }
-      if (info.durationMs < attempt.minimumDurationMs) {
-        this._fail(attempt, processingError("no-text", "No speech was recognized"), null);
-        return;
-      }
-      const config = snapshotProcessingConfig(normalizeProcessingConfig(this._stores.configStore.Get(), this._providers), this._providers);
-      const secrets = this._secretStore.snapshot();
-      const context = this._contextForRun(attempt.route);
-      let result;
-      try {
-        result = await this._runner.run({
-          config,
-          audioBytes: bytes,
-          sampleRate: attempt.sampleRate,
-          context,
-          secrets,
-          signal: attempt.signal,
-          onStage: (stage) => {
-            if (stage !== "refine") {
-              return;
-            }
-            if (!this._isCurrent(attempt) || attempt.signal.aborted) {
-              return;
-            }
-            this._setPhase("refining");
-          }
-        });
-      } catch (error) {
-        if (!this._isCurrent(attempt)) {
-          return;
-        }
-        if (attempt.signal.aborted || error?.category === "cancelled") {
-          this._finish(attempt);
-          return;
-        }
+      await this._processRecording(attempt, bytes);
+    })().catch((error) => {
+      if (this._isCurrent(attempt))
         this._fail(attempt, error, null);
-        return;
-      }
-      if (!this._isCurrent(attempt)) {
-        return;
-      }
-      const text = typeof result?.text === "string" ? result.text.trim() : "";
-      if (!text) {
-        this._fail(attempt, processingError("no-text", "No speech was recognized"), null);
-        return;
-      }
-      try {
-        this._deliver(text, attempt.route);
-      } finally {
-        this._finish(attempt);
-      }
-    })();
-    attempt.processingPromise = processing.catch((error) => {
-      if (this._isCurrent(attempt)) {
-        this._fail(attempt, error, null);
-      }
     });
   }
+  async _processRecording(attempt, bytes) {
+    let info;
+    try {
+      info = parseWav(bytes, { fallbackSampleRate: attempt.sampleRate });
+    } catch (error) {
+      this._fail(attempt, error, "recording");
+      return;
+    }
+    if (info.durationMs < attempt.minimumDurationMs) {
+      this._fail(attempt, processingError("no-text", "No speech was recognized"), null);
+      return;
+    }
+    let result;
+    try {
+      result = await this._runner.run({
+        config: this._snapshotConfig(),
+        audioBytes: bytes,
+        sampleRate: attempt.sampleRate,
+        context: this._contextForRun(attempt.route),
+        secrets: this._secretStore.snapshot(),
+        signal: attempt.signal,
+        onStage: (stage) => {
+          if (stage === "refine" && this._isCurrent(attempt) && !attempt.signal.aborted) {
+            this._setPhase("refining");
+          }
+        }
+      });
+    } catch (error) {
+      if (!this._isCurrent(attempt))
+        return;
+      if (attempt.signal.aborted || error?.category === "cancelled") {
+        this._finish(attempt);
+        return;
+      }
+      this._fail(attempt, error, null);
+      return;
+    }
+    if (!this._isCurrent(attempt))
+      return;
+    const text = typeof result?.text === "string" ? result.text.trim() : "";
+    if (!text) {
+      this._fail(attempt, processingError("no-text", "No speech was recognized"), null);
+      return;
+    }
+    try {
+      this._deliver(text, attempt.route);
+    } finally {
+      this._finish(attempt);
+    }
+  }
+  _snapshotConfig() {
+    return snapshotProcessingConfig(this._stores.configStore.Get(), this._providers);
+  }
   _contextForRun(route) {
-    const sessionContext = resolveSessionContext({
-      route,
-      Sessions: this._services.Sessions,
-      Timeline: this._services.Timeline
-    });
     return resolveContext({
       configuredText: this._stores.contextStore.Get(),
-      sessionContext
+      sessionContext: resolveSessionContext({
+        route,
+        Sessions: this._services.Sessions,
+        Timeline: this._services.Timeline
+      })
     });
   }
   _deliver(text, routeAtStart) {
     const words = typeof text === "string" ? text.trim() : "";
-    if (!words) {
+    if (!words)
       return;
-    }
-    let active = false;
-    let currentRoute = null;
     try {
-      active = Boolean(this._services.Composer.Active());
-      currentRoute = normalizeRoute(this._services.App.Route());
-    } catch {
-      active = false;
-    }
-    if (!active || !sameRoute(routeAtStart, currentRoute)) {
-      this._copyFallback(words);
-      return;
-    }
-    try {
-      const currentText = this._services.Composer.Text();
-      const selection = this._services.Composer.Selection();
-      const insertion = computeInsertion({ text: currentText, selection, words });
+      const active = Boolean(this._services.Composer.Active());
+      const currentRoute = normalizeRoute(this._services.App.Route());
+      if (!active || !sameRoute(routeAtStart, currentRoute)) {
+        this._copyFallback(words);
+        return;
+      }
+      const insertion = computeInsertion({
+        text: this._services.Composer.Text(),
+        selection: this._services.Composer.Selection(),
+        words
+      });
       if (!insertion) {
         this._copyFallback(words);
         return;
@@ -2035,38 +1737,31 @@ class VoiceInputController {
     this._services.Toast.Success(this._services.I18n.T("toast.copied"), this._services.I18n.T("toast.copied.description"));
   }
   _fail(attempt, error, stage) {
-    if (!this._isCurrent(attempt)) {
+    if (!this._isCurrent(attempt))
       return;
-    }
     const presentation = presentFailure(error, stage, this._services.I18n);
     this._finish(attempt);
     if (presentation) {
-      this._showFailureToast(presentation);
+      this._errorToast(presentation.title, presentation.description, presentation.settingsAction);
     }
   }
   _finish(attempt) {
-    if (this._attempt !== attempt) {
+    if (this._attempt !== attempt)
       return false;
-    }
     attempt.finished = true;
-    if (attempt.handle) {
-      try {
-        attempt.handle.Cancel?.();
-      } catch {}
-      attempt.handle = null;
-    }
+    this._cancelHandle(attempt);
     this._attempt = null;
     this._setPhase("idle");
     return true;
   }
-  _showFailureToast(presentation) {
-    const spec = {
-      variant: "error",
-      persistent: true,
-      title: presentation.title,
-      description: presentation.description
-    };
-    if (presentation.settingsAction) {
+  _cancelHandle(attempt) {
+    const handle = attempt.handle;
+    attempt.handle = null;
+    cancelCaptureHandle(handle);
+  }
+  _errorToast(title, description, withSettingsAction = false) {
+    const spec = { variant: "error", persistent: true, title, description };
+    if (withSettingsAction) {
       spec.actions = [
         {
           label: this._services.I18n.T("toast.openSettings"),
@@ -2077,26 +1772,10 @@ class VoiceInputController {
     this._services.Toast.Show(spec);
   }
   _showNotConfigured() {
-    this._services.Toast.Show({
-      variant: "error",
-      persistent: true,
-      title: this._services.I18n.T("toast.failed"),
-      description: this._services.I18n.T("toast.notConfigured"),
-      actions: [
-        {
-          label: this._services.I18n.T("toast.openSettings"),
-          run: () => this._services.Layout.OpenSettings(SETTINGS_PAGE_ID)
-        }
-      ]
-    });
+    this._errorToast(this._services.I18n.T("toast.failed"), this._services.I18n.T("toast.notConfigured"), true);
   }
   _showNoComposer() {
-    this._services.Toast.Show({
-      variant: "error",
-      persistent: true,
-      title: this._services.I18n.T("toast.failed"),
-      description: this._services.I18n.T("toast.noComposer")
-    });
+    this._errorToast(this._services.I18n.T("toast.failed"), this._services.I18n.T("toast.noComposer"));
   }
   _showBusy() {
     this._services.Toast.Error(this._services.I18n.T("toast.failed"), this._services.I18n.T("toast.busy"));
@@ -2105,9 +1784,8 @@ class VoiceInputController {
     return !attempt.cancelled && !attempt.finished && this._attempt === attempt && !this._disposed;
   }
   _setPhase(phase) {
-    if (this._phase === phase) {
+    if (this._phase === phase)
       return;
-    }
     this._phase = phase;
     try {
       this._onStateChange(phase);
@@ -2118,10 +1796,14 @@ class VoiceInputController {
     }
   }
   _resolveIdleWaiters() {
-    for (const resolve of this._idleWaiters.splice(0)) {
+    for (const resolve of this._idleWaiters.splice(0))
       resolve();
-    }
   }
+}
+function cancelCaptureHandle(handle) {
+  try {
+    handle?.Cancel?.();
+  } catch {}
 }
 
 // src/runner.js
@@ -2157,11 +1839,11 @@ function createProcessorRunner({
 }
 
 // src/secrets.js
-var encoder4 = new TextEncoder;
-var decoder4 = new TextDecoder;
+var encoder2 = new TextEncoder;
+var decoder2 = new TextDecoder;
 var KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 function encodeStorageComponent(value) {
-  const bytes = encoder4.encode(String(value ?? ""));
+  const bytes = encoder2.encode(String(value ?? ""));
   let encoded = "";
   for (const byte of bytes) {
     const char = String.fromCharCode(byte);
@@ -2312,9 +1994,202 @@ class SecretStore {
   }
 }
 
-// src/settings.js
+// src/connection.js
+var CONNECTION_TEST_TIMEOUT_MS = 1e4;
+async function testConnection({ config, providers, secrets, transport, role }) {
+  if (role !== "primary" && role !== "refine") {
+    throw processingError("configuration", `Unknown connection test role: ${String(role)}`);
+  }
+  const coreConfig = toCoreConfig(config, providers);
+  if (role === "refine" && !coreConfig.refine.enabled) {
+    throw processingError("configuration", "Enable Refine first.");
+  }
+  const selection = role === "primary" ? coreConfig.primary : { provider: coreConfig.refine.provider, values: coreConfig.refine.values };
+  const resolved = resolveSelection({
+    providers,
+    selection,
+    providerValues: coreConfig.providers?.[selection.provider] || {},
+    role,
+    secrets
+  });
+  const processor = createProcessor({
+    resolved,
+    secrets,
+    runtime: {
+      transport: {
+        send: (request, signal) => transport.send(request, signal, CONNECTION_TEST_TIMEOUT_MS)
+      },
+      clock: { now: () => Date.now() }
+    }
+  });
+  const input = role === "primary" ? createAudioInput(createSilentWav(16000, 250), { fallbackSampleRate: 16000 }).audio : { kind: "text", text: "Reply with OK." };
+  try {
+    await processor.process({
+      input,
+      context: { text: "" },
+      instructions: role === "refine" ? coreConfig.refine.instructions || "" : null,
+      signal: null
+    });
+  } catch (error) {
+    if (error?.category !== "no-text") {
+      throw error;
+    }
+  }
+}
+
+// src/settings-model.js
+var FIELD_LABEL_KEYS = Object.freeze({
+  Model: "settings.field.model",
+  Language: "settings.field.language",
+  Endpoint: "settings.field.endpoint",
+  "API key": "settings.field.apiKey",
+  "Base URL": "settings.field.baseUrl",
+  Reasoning: "settings.field.reasoning"
+});
+var CHOICE_LABEL_KEYS = Object.freeze({
+  Off: "settings.choice.off",
+  "Provider default": "settings.choice.default"
+});
+function fieldLabel(field, i18n) {
+  const key = FIELD_LABEL_KEYS[field?.label];
+  return key ? i18n.T(key) : String(field?.label ?? "");
+}
+function choiceLabel(choice, i18n) {
+  const label = String(choice?.label ?? choice?.value ?? "");
+  const key = CHOICE_LABEL_KEYS[label];
+  return key ? i18n.T(key) : label;
+}
+function contextUsageKey({ primaryUsesContext, refineEnabled, refineUsesContext }) {
+  if (primaryUsesContext && refineUsesContext)
+    return "settings.context.usage.both";
+  if (primaryUsesContext)
+    return "settings.context.usage.transcription";
+  if (refineUsesContext)
+    return "settings.context.usage.refineOnly";
+  return refineEnabled ? "settings.context.usage.noneProviders" : "settings.context.usage.none";
+}
+function connectionStatusText(state, i18n) {
+  switch (state?.status) {
+    case "running":
+      return i18n.T("settings.connection.testing");
+    case "ok":
+      return i18n.T("settings.connection.success");
+    case "error": {
+      const presentation = presentFailure(state.error, null, i18n);
+      return presentation ? presentation.title + " — " + presentation.description : i18n.T("failure.unknown.title");
+    }
+    default:
+      return i18n.T("settings.connection.description");
+  }
+}
+function issueMessages(issues, { provider, providerId, i18n, maxItems = 3 }) {
+  const messages = [];
+  const seen = new Set;
+  for (const issue of issues || []) {
+    const message = describeIssue(issue, provider, providerId, i18n);
+    if (!message || seen.has(message)) {
+      continue;
+    }
+    seen.add(message);
+    messages.push(message);
+    if (messages.length >= maxItems) {
+      break;
+    }
+  }
+  return messages.join(" ");
+}
+function selectionFieldsFor(provider, input) {
+  return (provider?.manifest?.selectionFields || []).filter((field) => field.inputs === undefined || field.inputs.includes(input));
+}
+function hasChoices(field) {
+  return Array.isArray(field?.choices) && field.choices.length > 0;
+}
+function invalidPaths(issues) {
+  const paths = new Set;
+  for (const issue of issues || []) {
+    if (issue && typeof issue === "object" && typeof issue.path === "string") {
+      paths.add(issue.path);
+    }
+  }
+  return paths;
+}
+function transcriptionProviderDisplay(config, providerId, field) {
+  const stored = config.transcription.providers[providerId]?.[field.key];
+  if (stored != null && !(field.type === "url" && !String(stored).trim())) {
+    return String(stored);
+  }
+  return field.default !== undefined ? String(field.default) : "";
+}
+function transcriptionSelectionDisplay(config, providerId, field, provider) {
+  const entry = config.transcription.providers[providerId];
+  if (entry && entry[field.key] != null) {
+    return String(entry[field.key]);
+  }
+  const defaults = provider?.manifest?.defaults?.audio || {};
+  return String(field.default ?? defaults[field.key] ?? "");
+}
+function createSettingsEntries(i18n) {
+  const entry = (id, titleKey, keywords) => ({ id, title: i18n.T(titleKey), keywords });
+  return [
+    entry("toas-transcription-provider", "settings.transcription.provider.title", "provider transcription"),
+    entry("toas-transcription-key", "settings.field.apiKey", "api key secret transcription"),
+    entry("toas-transcription-model", "settings.field.model", "model transcription"),
+    entry("toas-transcription-language", "settings.field.language", "language transcription"),
+    entry("toas-transcription-endpoint", "settings.field.endpoint", "endpoint url transcription"),
+    entry("toas-transcription-connection", "settings.connection.title", "connection test transcription"),
+    entry("toas-context", "settings.context.title", "context terms names background"),
+    entry("toas-refine-enabled", "settings.refine.enable.title", "refine"),
+    entry("toas-refine-base-url", "settings.field.baseUrl", "refine base url endpoint"),
+    entry("toas-refine-key", "settings.field.apiKey", "refine api key secret"),
+    entry("toas-refine-model", "settings.field.model", "refine model"),
+    entry("toas-refine-connection", "settings.connection.title", "refine connection test"),
+    entry("toas-refine-instructions", "settings.refine.instructions.title", "refine instructions"),
+    entry("toas-refine-reasoning", "settings.field.reasoning", "refine reasoning thinking"),
+    entry("toas-refine-on-error", "settings.refine.onError.title", "refine failure fallback abort"),
+    entry("toas-audio-quality", "settings.audio.quality.title", "audio quality sample rate"),
+    entry("toas-min-duration", "settings.audio.minDuration.title", "recording minimum duration")
+  ];
+}
+function describeIssue(issue, provider, providerId, i18n) {
+  const providerLabel = provider?.manifest?.label ?? providerId ?? "";
+  if (!issue || typeof issue !== "object") {
+    return i18n.T("settings.issues.check", { provider: providerLabel });
+  }
+  const code = typeof issue.code === "string" ? issue.code : "";
+  const path = typeof issue.path === "string" ? issue.path : "";
+  let field = null;
+  if (path.startsWith("providers.") && provider) {
+    const key = path.split(".").pop();
+    field = (provider.manifest.fields || []).find((item) => item.key === key) || null;
+  } else if (path.startsWith("values.") && provider) {
+    const key = path.slice("values.".length);
+    field = (provider.manifest.selectionFields || []).find((item) => item.key === key) || null;
+  }
+  if (code === "required") {
+    if (field) {
+      return i18n.T("settings.issues.required", {
+        provider: providerLabel,
+        field: fieldLabel(field, i18n)
+      });
+    }
+    return i18n.T("settings.issues.incomplete", { provider: providerLabel });
+  }
+  if (code === "invalid" && field) {
+    if (field.key === "endpoint") {
+      return i18n.T("settings.issues.endpointInvalid", { provider: providerLabel });
+    }
+    return i18n.T("settings.issues.invalid", {
+      provider: providerLabel,
+      field: fieldLabel(field, i18n)
+    });
+  }
+  return i18n.T("settings.issues.check", { provider: providerLabel });
+}
+
+// src/settings-view.js
 var FIELD_WIDTH = 220;
-var SECRET_DEBOUNCE_MS = 450;
+var CONTEXT_FIELD_HEIGHT = Object.freeze({ minH: 200, maxH: 400 });
+var INSTRUCTIONS_FIELD_HEIGHT = Object.freeze({ minH: 240, maxH: 480 });
 var ROW_TITLE = Object.freeze({
   size: 13,
   weight: "medium",
@@ -2340,580 +2215,248 @@ var CALLOUT_TEXT = Object.freeze({
   shrink: true,
   minW: 0
 });
-var NOTE = Object.freeze({
-  size: 12,
-  weight: "regular",
+var SELECT_TRIGGER = Object.freeze({
+  role: "button",
+  h: 24,
+  py: 4,
+  pl: 8,
+  pr: 4,
+  gap: 4,
+  radius: 4,
+  align: "center",
+  hover: "surface-hover",
+  press: "surface-press",
+  hoverTransition: "instant",
+  shrink: true,
+  minW: 0,
+  maxW: FIELD_WIDTH,
+  menuTrigger: true
+});
+var SELECT_LABEL = Object.freeze({
+  size: 13,
+  weight: "medium",
   lineHeight: 16,
-  color: "text-faint",
-  wrap: true
+  color: "text-chrome",
+  truncate: true,
+  shrink: true,
+  minW: 0
 });
-var FIELD_LABEL_KEYS = Object.freeze({
-  Model: "settings.field.model",
-  Language: "settings.field.language",
-  Thinking: "settings.field.thinking",
-  "API key": "settings.field.apiKey",
-  Endpoint: "settings.field.endpoint",
-  "Service base URL": "settings.field.serviceBaseUrl"
-});
-var CHOICE_LABEL_KEYS = Object.freeze({
-  Off: "settings.choice.off",
-  "Provider default": "settings.choice.default"
-});
-function createSettingsPage({
-  ui,
-  ctx,
-  i18n,
-  providers,
-  stores,
-  secretStore,
-  changed,
-  toast,
-  menu,
-  onError = null
-}) {
-  const { configStore, contextStore, audioQualityStore, minDurationStore } = stores;
-  let disposed = false;
-  let syncing = false;
-  let secretErrorShown = false;
-  const editors = new Map;
-  const secretEntries = new Map;
-  const secretChains = new Map;
-  const initialConfig = normalizeProcessingConfig(configStore.Get(), providers);
-  for (const [providerId, provider] of providers) {
-    for (const field of provider.manifest.fields || []) {
-      if (field.type === "secret") {
-        const editor = ctx.CreateEditor(secretStore.value(providerId, field.key));
-        editors.set(secretEditorKey(providerId, field.key), editor);
-      } else {
-        const editor = ctx.CreateEditor(displayProviderFieldValue(initialConfig, providerId, field));
-        editors.set(providerEditorKey(providerId, field.key), editor);
-      }
-    }
+function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
+  const audioProviderIds = providerIdsFor(providers, "audio");
+  const refineProviderId = refineProviderIdFor(providers);
+  const refineProvider = providers.get(refineProviderId);
+  const refineFields = refineProvider?.manifest?.fields || [];
+  const refineUrlField = refineFields.find((field) => field.type === "url") || null;
+  const refineSelectionFields = selectionFieldsFor(refineProvider, "text");
+  const refineModelField = refineSelectionFields.find((field) => field.key === "model") || null;
+  const refineReasoningField = refineSelectionFields.find((field) => field.key === "reasoningEffort") || null;
+  function render({ config, inspection, connection, audioQuality, editors, actions }) {
+    return ui.col({ key: "toas-settings", w: "full", gap: 32 }, [
+      transcriptionSection({ config, inspection, connection, editors, actions }),
+      contextSection({ config, inspection, editors }),
+      refineSection({ config, inspection, connection, editors, actions }),
+      recordingSection({ audioQuality, editors, actions })
+    ]);
   }
-  for (const role of ["primary", "refine"]) {
-    const input = role === "primary" ? "audio" : "text";
-    const instructions = role === "refine";
-    for (const providerId of providerIdsFor(providers, input, instructions)) {
-      const provider = providers.get(providerId);
-      for (const field of provider.manifest.selectionFields || []) {
-        if (field.inputs !== undefined && !field.inputs.includes(input)) {
-          continue;
-        }
-        if (Array.isArray(field.choices) && field.choices.length > 0) {
-          continue;
-        }
-        editors.set(selectionEditorKey(role, providerId, field.key), ctx.CreateEditor(selectionDisplayValue(initialConfig, role, providerId, input, field)));
-      }
-    }
-  }
-  editors.set("refine:instructions", ctx.CreateEditor(initialConfig.refine.instructions));
-  editors.set("context", ctx.CreateEditor(String(contextStore.Get() ?? "")));
-  editors.set("audio:minimum-duration", ctx.CreateEditor(String(resolveMinimumRecordingDuration(minDurationStore.Get()))));
-  for (const [providerId, provider] of providers) {
-    for (const field of provider.manifest.fields || []) {
-      if (field.type === "secret") {
-        const editor = getEditor(secretEditorKey(providerId, field.key));
-        const entry = {
-          providerId,
-          field,
-          editor,
-          timer: null,
-          pending: undefined
-        };
-        secretEntries.set(secretKeyOf(providerId, field.key), entry);
-        editor.Changed.Connect((value) => {
-          if (syncing || !editor.Focused()) {
-            return;
-          }
-          queueSecretSave(entry, value);
-        });
-        editor.FocusChanged.Connect((focused) => {
-          if (!focused) {
-            flushSecretSave(entry);
-          }
-        });
-        editor.Submitted.Connect(() => {
-          flushSecretSave(entry);
-        });
-        continue;
-      }
-      const editor = getEditor(providerEditorKey(providerId, field.key));
-      editor.Changed.Connect((value) => {
-        if (syncing || !editor.Focused()) {
-          return;
-        }
-        updateConfig((config) => {
-          if (!config.providers[providerId]) {
-            config.providers[providerId] = {};
-          }
-          config.providers[providerId][field.key] = value;
-        });
-      });
-      editor.FocusChanged.Connect((focused) => {
-        if (!focused) {
-          syncProviderEditor(providerId, field);
-        }
-      });
-    }
-  }
-  for (const role of ["primary", "refine"]) {
-    const input = role === "primary" ? "audio" : "text";
-    const instructions = role === "refine";
-    for (const providerId of providerIdsFor(providers, input, instructions)) {
-      const provider = providers.get(providerId);
-      for (const field of provider.manifest.selectionFields || []) {
-        if (field.inputs !== undefined && !field.inputs.includes(input)) {
-          continue;
-        }
-        if (Array.isArray(field.choices) && field.choices.length > 0) {
-          continue;
-        }
-        const editor = getEditor(selectionEditorKey(role, providerId, field.key));
-        editor.Changed.Connect((value) => {
-          if (syncing || !editor.Focused()) {
-            return;
-          }
-          updateConfig((config) => {
-            config[role].values[field.key] = value;
-          });
-        });
-        editor.FocusChanged.Connect((focused) => {
-          if (!focused) {
-            syncSelectionEditor(role, providerId, input, field);
-          }
-        });
-      }
-    }
-  }
-  const instructionsEditor = getEditor("refine:instructions");
-  instructionsEditor.Changed.Connect((value) => {
-    if (syncing || !instructionsEditor.Focused()) {
-      return;
-    }
-    updateConfig((config) => {
-      config.refine.instructions = value;
-    });
-  });
-  instructionsEditor.FocusChanged.Connect((focused) => {
-    if (!focused) {
-      setEditorText(instructionsEditor, normalizeProcessingConfig(configStore.Get(), providers).refine.instructions);
-    }
-  });
-  const contextEditor = getEditor("context");
-  contextEditor.Changed.Connect((value) => {
-    if (syncing || !contextEditor.Focused()) {
-      return;
-    }
-    contextStore.Set(value);
-  });
-  contextEditor.FocusChanged.Connect((focused) => {
-    if (!focused) {
-      setEditorText(contextEditor, String(contextStore.Get() ?? ""));
-    }
-  });
-  const minDurationEditor = getEditor("audio:minimum-duration");
-  minDurationEditor.Changed.Connect((value) => {
-    if (syncing || !minDurationEditor.Focused()) {
-      return;
-    }
-    const trimmed = String(value ?? "").trim();
-    const parsed = Number(trimmed);
-    if (trimmed !== "" && Number.isFinite(parsed) && parsed >= MINIMUM_RECORDING_DURATION_MIN_MS && parsed <= MINIMUM_RECORDING_DURATION_MAX_MS) {
-      minDurationStore.Set(Math.round(parsed));
-    }
-  });
-  const commitMinDuration = () => {
-    const normalized = resolveMinimumRecordingDuration(minDurationEditor.Text());
-    minDurationStore.Set(normalized);
-    setEditorText(minDurationEditor, String(normalized));
-  };
-  minDurationEditor.FocusChanged.Connect((focused) => {
-    if (!focused) {
-      commitMinDuration();
-    }
-  });
-  minDurationEditor.Submitted.Connect(() => {
-    commitMinDuration();
-  });
-  configStore.Changed.Connect(() => {
-    syncEditors();
-    changed.Fire();
-  });
-  contextStore.Changed.Connect(() => {
-    syncEditors();
-    changed.Fire();
-  });
-  audioQualityStore.Changed.Connect(() => {
-    changed.Fire();
-  });
-  minDurationStore.Changed.Connect(() => {
-    syncEditors();
-    changed.Fire();
-  });
-  const loadPromise = Promise.resolve().then(() => secretStore.ensureLoaded()).catch((error) => {
-    onError?.(error);
-  });
-  loadPromise.then(() => {
-    hydrateSecrets();
-  });
-  function updateConfig(mutator) {
-    if (disposed) {
-      return;
-    }
-    const current = normalizeProcessingConfig(configStore.Get(), providers);
-    mutator(current);
-    const next = normalizeProcessingConfig(current, providers);
-    configStore.Set(next);
-    syncEditors();
-  }
-  function getEditor(key) {
-    const editor = editors.get(key);
-    if (!editor) {
-      throw new Error("Missing settings editor: " + key);
-    }
-    return editor;
-  }
-  function setEditorText(editor, text) {
-    const next = String(text ?? "");
-    if (editor.Text() === next) {
-      return;
-    }
-    const previous = syncing;
-    syncing = true;
-    try {
-      editor.SetText(next);
-    } finally {
-      syncing = previous;
-    }
-  }
-  function setEditorIfIdle(editor, text) {
-    if (editor.Focused()) {
-      return;
-    }
-    setEditorText(editor, text);
-  }
-  function syncProviderEditor(providerId, field) {
-    const config = normalizeProcessingConfig(configStore.Get(), providers);
-    setEditorIfIdle(getEditor(providerEditorKey(providerId, field.key)), displayProviderFieldValue(config, providerId, field));
-  }
-  function syncSelectionEditor(role, providerId, input, field) {
-    const config = normalizeProcessingConfig(configStore.Get(), providers);
-    setEditorIfIdle(getEditor(selectionEditorKey(role, providerId, field.key)), selectionDisplayValue(config, role, providerId, input, field));
-  }
-  function syncEditors() {
-    if (disposed) {
-      return;
-    }
-    const config = normalizeProcessingConfig(configStore.Get(), providers);
-    for (const [providerId, provider] of providers) {
-      for (const field of provider.manifest.fields || []) {
-        if (field.type === "secret") {
-          continue;
-        }
-        setEditorIfIdle(getEditor(providerEditorKey(providerId, field.key)), displayProviderFieldValue(config, providerId, field));
-      }
-    }
-    for (const role of ["primary", "refine"]) {
-      const input = role === "primary" ? "audio" : "text";
-      const instructions = role === "refine";
-      for (const providerId of providerIdsFor(providers, input, instructions)) {
-        const provider = providers.get(providerId);
-        for (const field of provider.manifest.selectionFields || []) {
-          if (field.inputs !== undefined && !field.inputs.includes(input)) {
-            continue;
-          }
-          if (Array.isArray(field.choices) && field.choices.length > 0) {
-            continue;
-          }
-          setEditorIfIdle(getEditor(selectionEditorKey(role, providerId, field.key)), selectionDisplayValue(config, role, providerId, input, field));
-        }
-      }
-    }
-    setEditorIfIdle(getEditor("refine:instructions"), config.refine.instructions);
-    setEditorIfIdle(getEditor("context"), String(contextStore.Get() ?? ""));
-    setEditorIfIdle(getEditor("audio:minimum-duration"), String(resolveMinimumRecordingDuration(minDurationStore.Get())));
-  }
-  function hydrateSecrets() {
-    if (disposed) {
-      return;
-    }
-    for (const entry of secretEntries.values()) {
-      if (entry.editor.Focused() || entry.timer != null || entry.pending !== undefined) {
-        continue;
-      }
-      const value = secretStore.value(entry.providerId, entry.field.key);
-      if (entry.editor.Text() !== value) {
-        setEditorText(entry.editor, value);
-      }
-    }
-    changed.Fire();
-  }
-  function queueSecretSave(entry, value) {
-    entry.pending = String(value ?? "");
-    if (entry.timer != null) {
-      clearTimeout(entry.timer);
-    }
-    entry.timer = setTimeout(() => {
-      entry.timer = null;
-      flushSecretSave(entry);
-    }, SECRET_DEBOUNCE_MS);
-  }
-  function flushSecretSave(entry) {
-    if (entry.timer != null) {
-      clearTimeout(entry.timer);
-      entry.timer = null;
-    }
-    if (entry.pending === undefined) {
-      return;
-    }
-    const value = entry.pending;
-    entry.pending = undefined;
-    const chainKey = secretKeyOf(entry.providerId, entry.field.key);
-    const previous = secretChains.get(chainKey) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(async () => {
-      const ok = await secretStore.set(entry.providerId, entry.field.key, value);
-      if (!ok) {
-        if (!disposed && !secretErrorShown) {
-          secretErrorShown = true;
-          toast.Error(i18n.T("toast.secretFailed"), i18n.T("toast.secretFailed.description"));
-        }
-        return;
-      }
-      secretErrorShown = false;
-      if (!disposed) {
-        changed.Fire();
-      }
-    }).catch((error) => {
-      onError?.(error);
-    });
-    secretChains.set(chainKey, next);
-  }
-  function renderPage() {
-    return buildPage();
-  }
-  function buildPage() {
-    const config = normalizeProcessingConfig(configStore.Get(), providers);
-    const snapshot = snapshotProcessingConfig(config, providers);
-    const secrets = secretStore.snapshot();
-    const inspection = inspectProcessing(snapshot, providers, secrets);
-    const sections = [
-      buildPrimarySection(config, inspection),
-      buildRefineSection(config, inspection),
-      buildContextSection(config, inspection),
-      buildAudioSection()
-    ];
-    return ui.col({ key: "toas-settings", w: "full", gap: 32 }, sections);
-  }
-  function buildPrimarySection(config, inspection) {
-    const providerId = config.primary.provider;
+  function transcriptionSection({ config, inspection, connection, editors, actions }) {
+    const providerId = config.transcription.provider;
     const provider = providers.get(providerId);
     const invalid = invalidPaths(inspection.primary.issues);
-    const rows = [];
-    rows.push(row("toas-primary-provider", i18n.T("settings.primary.provider.title"), i18n.T("settings.primary.provider.description"), selectControl("toas-primary-provider-select", i18n.T("settings.primary.provider.title"), providerId, providerIdsFor(providers, "audio").map((id) => ({
-      value: id,
-      label: providers.get(id)?.manifest?.label ?? id
-    })), (value) => switchProvider("primary", value))));
-    if (provider) {
-      for (const field of provider.manifest.selectionFields || []) {
-        if (field.inputs !== undefined && !field.inputs.includes("audio")) {
-          continue;
-        }
-        rows.push(buildSelectionRow("primary", providerId, "audio", config, field, invalid));
-      }
-      for (const field of provider.manifest.fields || []) {
-        rows.push(buildProviderFieldRow("primary", providerId, field, invalid));
-      }
-    }
-    const children = [
-      ui.settingsList({ key: "toas-primary-list", title: i18n.T("settings.primary.title") }, rows)
-    ];
-    if (inspection.primary.issues.length > 0) {
-      const message = issueMessages(inspection.primary.issues, providerId, "primary", "audio");
-      children.push(callout("toas-primary-callout", "warning", i18n.T("settings.primary.issues", { message })));
-    }
-    return ui.col({ key: "toas-primary-section", w: "full", gap: 12 }, children);
-  }
-  function buildRefineSection(config, inspection) {
-    const rows = [];
-    rows.push(row("toas-refine-enabled", i18n.T("settings.refine.enable.title"), i18n.T("settings.refine.enable.description"), ui.switch({
-      key: "toas-refine-enabled-switch",
-      label: i18n.T("settings.refine.enable.title"),
-      checked: config.refine.enabled,
-      onChange: (event) => {
-        updateConfig((next) => {
-          next.refine.enabled = event?.checked === true;
-        });
-      }
-    })));
-    if (config.refine.enabled) {
-      const providerId = config.refine.provider;
-      const provider = providers.get(providerId);
-      const invalid = invalidPaths(inspection.refine.issues);
-      rows.push(row("toas-refine-provider", i18n.T("settings.refine.provider.title"), i18n.T("settings.refine.provider.description"), selectControl("toas-refine-provider-select", i18n.T("settings.refine.provider.title"), providerId, providerIdsFor(providers, "text", true).map((id) => ({
+    const rows = [
+      selectRow("toas-transcription-provider", i18n.T("settings.transcription.provider.title"), i18n.T("settings.transcription.provider.description"), providerId, audioProviderIds.map((id) => ({
         value: id,
         label: providers.get(id)?.manifest?.label ?? id
-      })), (value) => switchProvider("refine", value))));
-      if (provider) {
-        for (const field of provider.manifest.selectionFields || []) {
-          if (field.inputs !== undefined && !field.inputs.includes("text")) {
-            continue;
-          }
-          rows.push(buildSelectionRow("refine", providerId, "text", config, field, invalid));
-        }
-        if (providerId !== config.primary.provider) {
-          for (const field of provider.manifest.fields || []) {
-            rows.push(buildProviderFieldRow("refine", providerId, field, invalid));
-          }
-        }
+      })), actions.switchProvider)
+    ];
+    if (provider) {
+      const fields = provider.manifest.fields || [];
+      const selectionFields = selectionFieldsFor(provider, "audio");
+      const modelField = selectionFields.find((field) => field.key === "model");
+      const orderedSelection = modelField ? [modelField, ...selectionFields.filter((field) => field !== modelField)] : selectionFields;
+      rows.push(...fields.filter((field) => field.type === "secret").map((field) => secretRow("transcription", providerId, field, invalid, editors)), ...orderedSelection.map((field) => transcriptionSelectionRow({ config, providerId, provider, field, invalid, editors, actions })), ...fields.filter((field) => field.type !== "secret").map((field) => transcriptionFieldRow({ providerId, field, invalid, editors })), connectionRow("primary", "toas-transcription-connection", connection, actions));
+    }
+    const children = [
+      ui.settingsList({ key: "toas-transcription-list", title: i18n.T("settings.transcription.title") }, rows)
+    ];
+    if (inspection.primary.issues.length > 0) {
+      const message = issueMessages(inspection.primary.issues, { provider, providerId, i18n });
+      children.push(callout("toas-transcription-callout", "warning", i18n.T("settings.transcription.issues", { message })));
+    }
+    return ui.col({ key: "toas-transcription-section", w: "full", gap: 12 }, children);
+  }
+  function contextSection({ config, inspection, editors }) {
+    const primaryUsesContext = Boolean(inspection.primary.capabilities?.context);
+    const refineEnabled = Boolean(config.refine.enabled);
+    const refineUsesContext = Boolean(refineEnabled && inspection.refine.capabilities?.context);
+    const status = i18n.T(contextUsageKey({ primaryUsesContext, refineEnabled, refineUsesContext }));
+    return ui.col({ key: "toas-context-section", w: "full", gap: 12 }, [
+      ui.settingsList({ key: "toas-context-list", title: i18n.T("settings.context.title") }, [
+        stackedRow("toas-context", null, status, editorField("toas-context", i18n.T("settings.context.title"), editors.context, {
+          placeholder: i18n.T("settings.context.placeholder"),
+          multiline: true,
+          height: CONTEXT_FIELD_HEIGHT
+        }))
+      ])
+    ]);
+  }
+  function refineSection({ config, inspection, connection, editors, actions }) {
+    const rows = [
+      row("toas-refine-enabled", i18n.T("settings.refine.enable.title"), i18n.T("settings.refine.enable.description"), ui.switch({
+        key: "toas-refine-enabled-switch",
+        label: i18n.T("settings.refine.enable.title"),
+        checked: config.refine.enabled,
+        onChange: (event) => actions.updateRefine({ enabled: event?.checked === true })
+      }))
+    ];
+    if (config.refine.enabled && refineProvider) {
+      const invalid = invalidPaths(inspection.refine.issues);
+      if (refineUrlField) {
+        rows.push(editorRow("toas-refine-base-url", fieldLabel(refineUrlField, i18n), editors.refine.baseUrl, {
+          placeholder: "https://api.openai.com/v1",
+          invalid: invalid.has("providers." + refineProviderId + "." + refineUrlField.key)
+        }));
       }
-      rows.push(stackedRow("toas-refine-instructions", i18n.T("settings.refine.instructions.title"), i18n.T("settings.refine.instructions.description"), ui.field({
-        key: "toas-refine-instructions-field",
-        editor: instructionsEditor,
-        label: i18n.T("settings.refine.instructions.title"),
+      rows.push(...refineFields.filter((field) => field.type === "secret").map((field) => secretRow("refine", refineProviderId, field, invalid, editors)));
+      if (refineModelField) {
+        rows.push(editorRow("toas-refine-model", fieldLabel(refineModelField, i18n), editors.refine.model, {
+          placeholder: i18n.T("settings.refine.model.placeholder"),
+          invalid: invalid.has("values.model")
+        }));
+      }
+      rows.push(connectionRow("refine", "toas-refine-connection", connection, actions));
+      rows.push(stackedRow("toas-refine-instructions", i18n.T("settings.refine.instructions.title"), i18n.T("settings.refine.instructions.description"), editorField("toas-refine-instructions", i18n.T("settings.refine.instructions.title"), editors.refine.instructions, {
         placeholder: i18n.T("settings.refine.instructions.placeholder"),
         multiline: true,
-        w: "full",
-        minH: 96,
-        maxH: 220
+        height: INSTRUCTIONS_FIELD_HEIGHT
       })));
-      rows.push(row("toas-refine-on-error", i18n.T("settings.refine.onError.title"), i18n.T("settings.refine.onError.description"), selectControl("toas-refine-on-error-select", i18n.T("settings.refine.onError.title"), config.refine.onError, [
+      if (hasChoices(refineReasoningField)) {
+        const label = fieldLabel(refineReasoningField, i18n);
+        rows.push(selectRow("toas-refine-reasoning", label, i18n.T("settings.field.reasoning.description"), config.refine.reasoningEffort, refineReasoningField.choices.map((choice) => ({
+          value: String(choice.value),
+          label: choiceLabel(choice, i18n)
+        })), (value) => actions.updateRefine({
+          reasoningEffort: value === "none" ? "none" : "default"
+        })));
+      }
+      const onErrorLabel = i18n.T("settings.refine.onError.title");
+      rows.push(selectRow("toas-refine-on-error", onErrorLabel, i18n.T("settings.refine.onError.description"), config.refine.onError, [
         { value: "fallback", label: i18n.T("settings.refine.onError.fallback") },
         { value: "abort", label: i18n.T("settings.refine.onError.abort") }
-      ], (value) => {
-        updateConfig((next) => {
-          next.refine.onError = value === "abort" ? "abort" : "fallback";
-        });
-      })));
+      ], (value) => actions.updateRefine({ onError: value === "abort" ? "abort" : "fallback" })));
     }
     const children = [
       ui.settingsList({ key: "toas-refine-list", title: i18n.T("settings.refine.title") }, rows)
     ];
     if (config.refine.enabled && inspection.refine.issues.length > 0) {
-      const message = issueMessages(inspection.refine.issues, config.refine.provider, "refine", "text");
+      const message = issueMessages(inspection.refine.issues, {
+        provider: refineProvider,
+        providerId: refineProviderId,
+        i18n
+      });
       children.push(callout("toas-refine-callout", config.refine.onError === "abort" ? "danger" : "warning", i18n.T("settings.refine.issues", { message })));
     }
     return ui.col({ key: "toas-refine-section", w: "full", gap: 12 }, children);
   }
-  function buildContextSection(config, inspection) {
-    const rows = [
-      stackedRow("toas-context", i18n.T("settings.context.title"), i18n.T("settings.context.description"), ui.field({
-        key: "toas-context-field",
-        editor: contextEditor,
-        label: i18n.T("settings.context.title"),
-        placeholder: i18n.T("settings.context.placeholder"),
-        multiline: true,
-        w: "full",
-        minH: 96,
-        maxH: 220
-      }))
-    ];
-    const contextSupported = Boolean(inspection.primary.capabilities?.context || config.refine.enabled && inspection.refine.capabilities?.context);
-    const children = [
-      ui.settingsList({ key: "toas-context-list", title: i18n.T("settings.context.sectionTitle") }, rows)
-    ];
-    if (!contextSupported) {
-      children.push(ui.text(i18n.T("settings.context.unused"), NOTE));
-    }
-    return ui.col({ key: "toas-context-section", w: "full", gap: 12 }, children);
-  }
-  function buildAudioSection() {
-    const quality = resolveAudioQuality(audioQualityStore.Get());
-    const rows = [
-      row("toas-audio-quality", i18n.T("settings.audio.quality.title"), i18n.T("settings.audio.quality.description"), selectControl("toas-audio-quality-select", i18n.T("settings.audio.quality.title"), quality, AUDIO_QUALITY_IDS.map((id) => ({
-        value: id,
-        label: i18n.T("settings.audio.quality." + id)
-      })), (value) => {
-        audioQualityStore.Set(resolveAudioQuality(value));
-      })),
-      row("toas-min-duration", i18n.T("settings.audio.minDuration.title"), i18n.T("settings.audio.minDuration.description"), ui.field({
-        key: "toas-min-duration-field",
-        editor: minDurationEditor,
-        label: i18n.T("settings.audio.minDuration.title"),
-        w: 120
-      }))
-    ];
-    return ui.col({ key: "toas-audio-section", w: "full", gap: 12 }, [
-      ui.settingsList({ key: "toas-audio-list", title: i18n.T("settings.audio.title") }, rows)
+  function recordingSection({ audioQuality, editors, actions }) {
+    return ui.col({ key: "toas-recording-section", w: "full", gap: 12 }, [
+      ui.settingsList({ key: "toas-recording-list", title: i18n.T("settings.audio.title") }, [
+        selectRow("toas-audio-quality", i18n.T("settings.audio.quality.title"), i18n.T("settings.audio.quality.description"), audioQuality, AUDIO_QUALITY_IDS.map((id) => ({
+          value: id,
+          label: i18n.T("settings.audio.quality." + id)
+        })), actions.setAudioQuality),
+        editorRow("toas-min-duration", i18n.T("settings.audio.minDuration.title"), editors.minDuration, {
+          description: i18n.T("settings.audio.minDuration.description"),
+          width: 120
+        })
+      ])
     ]);
   }
-  function buildSelectionRow(role, providerId, input, config, field, invalidPaths) {
-    const section = role === "primary" ? "primary" : "refine";
-    const id = "toas-" + section + "-" + field.key;
-    const label = fieldLabel(field);
-    const description = fieldDescription(field);
-    const choices = Array.isArray(field.choices) ? field.choices : [];
-    const invalid = invalidPaths.has("values." + field.key);
-    if (choices.length > 0) {
-      const current = String(config[role].values[field.key] ?? field.default ?? "");
-      return row(id, label, description, selectControl(id + "-select", label, current, choices.map((choice) => ({
+  function transcriptionSelectionRow({
+    config,
+    providerId,
+    provider,
+    field,
+    invalid,
+    editors,
+    actions
+  }) {
+    const id = "toas-transcription-" + field.key;
+    const label = fieldLabel(field, i18n);
+    const defaults = provider.manifest.defaults?.audio || {};
+    if (hasChoices(field)) {
+      const current = String(config.transcription.providers[providerId]?.[field.key] ?? field.default ?? defaults[field.key] ?? "");
+      return selectRow(id, label, undefined, current, field.choices.map((choice) => ({
         value: String(choice.value),
-        label: choiceLabel(choice)
-      })), (value) => {
-        updateConfig((next) => {
-          next[role].values[field.key] = value;
-        });
-      }));
+        label: choiceLabel(choice, i18n)
+      })), (value) => actions.updateTranscription(providerId, field.key, value));
     }
-    return row(id, label, description, ui.field({
-      key: editorKeyToNodeKey(selectionEditorKey(role, providerId, field.key)),
-      editor: getEditor(selectionEditorKey(role, providerId, field.key)),
-      label,
-      w: FIELD_WIDTH,
-      ...invalid ? { invalid: true } : {}
-    }));
-  }
-  function buildProviderFieldRow(section, providerId, field, invalidPaths) {
-    const id = "toas-" + section + "-" + field.key;
-    const label = fieldLabel(field);
-    const invalid = invalidPaths.has("providers." + providerId + "." + field.key);
-    if (field.type === "secret") {
-      const configured = secretStore.has(providerId, field.key);
-      const description = configured ? i18n.T("settings.secret.stored") : invalid ? i18n.T("settings.secret.missingRequired") : i18n.T("settings.secret.missing");
-      return row(id, label, description, ui.field({
-        key: editorKeyToNodeKey(secretEditorKey(providerId, field.key)),
-        editor: getEditor(secretEditorKey(providerId, field.key)),
-        label,
-        placeholder: i18n.T("settings.secret.placeholder"),
-        secure: true,
-        w: FIELD_WIDTH,
-        ...invalid ? { invalid: true } : {}
-      }));
-    }
-    const description = field.type === "url" && field.key === "endpoint" ? i18n.T("settings.field.endpoint.description") : undefined;
-    return row(id, label, description, ui.field({
-      key: editorKeyToNodeKey(providerEditorKey(providerId, field.key)),
-      editor: getEditor(providerEditorKey(providerId, field.key)),
-      label,
-      placeholder: field.default !== undefined ? String(field.default) : undefined,
-      w: FIELD_WIDTH,
-      ...invalid ? { invalid: true } : {}
-    }));
-  }
-  function switchProvider(role, nextProviderId) {
-    if (!nextProviderId) {
-      return;
-    }
-    updateConfig((config) => {
-      if (config[role].provider === nextProviderId) {
-        return;
-      }
-      switchProcessingProvider(config, role, nextProviderId, providers);
+    const defaultValue = field.default ?? defaults[field.key];
+    return editorRow(id, label, editors.transcription(providerId, field.key), {
+      placeholder: defaultValue !== undefined ? String(defaultValue) : undefined,
+      invalid: invalid.has("values." + field.key)
     });
   }
-  function fieldLabel(field) {
-    const key = FIELD_LABEL_KEYS[field.label];
-    return key ? i18n.T(key) : String(field.label ?? "");
+  function transcriptionFieldRow({ providerId, field, invalid, editors }) {
+    return editorRow("toas-transcription-" + field.key, fieldLabel(field, i18n), editors.transcription(providerId, field.key), {
+      description: field.type === "url" && field.key === "endpoint" ? i18n.T("settings.field.endpoint.description") : undefined,
+      placeholder: field.default !== undefined ? String(field.default) : undefined,
+      invalid: invalid.has("providers." + providerId + "." + field.key)
+    });
   }
-  function fieldDescription(field) {
-    if (field.key === "thinking") {
-      return i18n.T("settings.field.thinking.description");
+  function secretRow(section, providerId, field, invalid, editors) {
+    const id = "toas-" + section + "-" + field.key;
+    const fieldInvalid = invalid.has("providers." + providerId + "." + field.key);
+    const description = secretStore.has(providerId, field.key) ? i18n.T("settings.secret.stored") : fieldInvalid ? i18n.T("settings.secret.missingRequired") : i18n.T("settings.secret.missing");
+    return editorRow(id, fieldLabel(field, i18n), editors.secret(providerId, field.key), {
+      description,
+      placeholder: i18n.T("settings.secret.placeholder"),
+      secure: true,
+      invalid: fieldInvalid
+    });
+  }
+  function connectionRow(role, id, connection, actions) {
+    const state = connection[role];
+    const running = state.status === "running";
+    return row(id, i18n.T("settings.connection.title"), connectionStatusText(state, i18n), ui.button({
+      key: id + "-test",
+      text: i18n.T("settings.connection.test"),
+      size: "small",
+      variant: "neutral",
+      loading: running,
+      disabled: running,
+      onPress: () => actions.testConnection(role)
+    }));
+  }
+  function editorField(id, label, editor, options = {}) {
+    const {
+      placeholder,
+      secure = false,
+      multiline = false,
+      height = null,
+      invalid = false,
+      width = FIELD_WIDTH
+    } = options;
+    const props = { key: id + "-field", editor, label, w: multiline ? "full" : width };
+    if (placeholder !== undefined) {
+      props.placeholder = placeholder;
     }
-    return;
+    if (secure) {
+      props.secure = true;
+    }
+    if (multiline) {
+      props.multiline = true;
+      Object.assign(props, height);
+    }
+    if (invalid) {
+      props.invalid = true;
+    }
+    return ui.field(props);
   }
-  function choiceLabel(choice) {
-    const label = String(choice.label ?? choice.value ?? "");
-    const key = CHOICE_LABEL_KEYS[label];
-    return key ? i18n.T(key) : label;
+  function editorRow(id, label, editor, options = {}) {
+    return row(id, label, options.description, editorField(id, label, editor, options));
+  }
+  function selectRow(id, label, description, value, options, onChange) {
+    return row(id, label, description, selectControl(id + "-select", label, value, options, onChange));
   }
   function row(id, title, description, control) {
     const props = { id, title };
@@ -2923,12 +2466,15 @@ function createSettingsPage({
     return ui.settingsRow(props, control);
   }
   function stackedRow(id, title, description, control) {
-    const copy = [ui.text(title, ROW_TITLE)];
+    const copy = [];
+    if (title) {
+      copy.push(ui.text(title, ROW_TITLE));
+    }
     if (description) {
       copy.push(ui.text(description, ROW_DESCRIPTION));
     }
     return ui.col({ key: "setting-" + id, w: "full", gap: 12, py: 20 }, [
-      ui.col({ w: "full", gap: 4 }, copy),
+      ...copy.length > 0 ? [ui.col({ w: "full", gap: 4 }, copy)] : [],
       control
     ]);
   }
@@ -2955,25 +2501,10 @@ function createSettingsPage({
   }
   function selectControl(key, label, value, options, onChange) {
     const selected = options.find((option) => option.value === value) ?? options[0];
-    const shown = selected ? selected.label : "";
     return ui.row({
+      ...SELECT_TRIGGER,
       key,
-      role: "button",
       label,
-      h: 24,
-      py: 4,
-      pl: 8,
-      pr: 4,
-      gap: 4,
-      radius: 4,
-      align: "center",
-      hover: "surface-hover",
-      press: "surface-press",
-      hoverTransition: "instant",
-      shrink: true,
-      minW: 0,
-      maxW: FIELD_WIDTH,
-      menuTrigger: true,
       onPress: async () => {
         const picked = await menu.OpenAsync({
           anchorKey: key,
@@ -2991,82 +2522,367 @@ function createSettingsPage({
         }
       }
     }, [
-      ui.text(shown, {
-        size: 13,
-        weight: "medium",
-        lineHeight: 16,
-        color: "text-chrome",
-        truncate: true,
-        shrink: true,
-        minW: 0
-      }),
+      ui.text(selected ? selected.label : "", SELECT_LABEL),
       ui.icon("select-chevron", { size: 16, color: "icon-weak" })
     ]);
   }
-  function invalidPaths(issues) {
-    const paths = new Set;
-    for (const issue of issues || []) {
-      if (issue && typeof issue === "object" && typeof issue.path === "string") {
-        paths.add(issue.path);
+  return { render };
+}
+
+// src/settings.js
+var SECRET_DEBOUNCE_MS = 450;
+function createSettingsPage({
+  ui,
+  ctx,
+  i18n,
+  providers,
+  stores,
+  secretStore,
+  changed,
+  toast,
+  menu,
+  transport,
+  onError = null
+}) {
+  const { configStore, contextStore, audioQualityStore, minDurationStore } = stores;
+  const view = createSettingsView({ ui, i18n, menu, providers, secretStore });
+  const audioProviderIds = providerIdsFor(providers, "audio");
+  let disposed = false;
+  let syncing = false;
+  let secretErrorShown = false;
+  const connection = {
+    primary: { status: "idle", error: null, seq: 0 },
+    refine: { status: "idle", error: null, seq: 0 }
+  };
+  const secretEntries = new Map;
+  const secretChains = new Map;
+  const transcriptionEntries = [];
+  const transcriptionEntryByKey = new Map;
+  for (const secret of secretStore.fields()) {
+    secretEntries.set(keyOf(secret.providerId, secret.fieldKey), {
+      providerId: secret.providerId,
+      field: secret.field,
+      editor: ctx.CreateEditor(secretStore.value(secret.providerId, secret.fieldKey)),
+      timer: null,
+      pending: undefined
+    });
+  }
+  const initialConfig = normalizeProcessingConfig(configStore.Get(), providers);
+  for (const providerId of audioProviderIds) {
+    const provider = providers.get(providerId);
+    if (!provider) {
+      continue;
+    }
+    for (const field of provider.manifest.fields || []) {
+      if (field.type !== "secret") {
+        addTranscriptionEntry(providerId, field, transcriptionProviderDisplay(initialConfig, providerId, field), (config) => transcriptionProviderDisplay(config, providerId, field));
       }
     }
-    return paths;
+    for (const field of selectionFieldsFor(provider, "audio")) {
+      if (!hasChoices(field)) {
+        addTranscriptionEntry(providerId, field, transcriptionSelectionDisplay(initialConfig, providerId, field, provider), (config) => transcriptionSelectionDisplay(config, providerId, field, provider));
+      }
+    }
   }
-  function issueMessages(issues, providerId, role, input) {
-    const provider = providers.get(providerId);
-    const messages = [];
-    const seen = new Set;
-    for (const issue of issues || []) {
-      const message = describeIssue(issue, provider, providerId, role, input);
-      if (!message || seen.has(message)) {
+  function addTranscriptionEntry(providerId, field, initialValue, display) {
+    const entry = { providerId, field, editor: ctx.CreateEditor(initialValue), display };
+    transcriptionEntries.push(entry);
+    transcriptionEntryByKey.set(keyOf(providerId, field.key), entry);
+  }
+  const refineEditors = {
+    baseUrl: ctx.CreateEditor(initialConfig.refine.baseUrl),
+    model: ctx.CreateEditor(initialConfig.refine.model),
+    instructions: ctx.CreateEditor(initialConfig.refine.instructions)
+  };
+  const contextEditor = ctx.CreateEditor(String(contextStore.Get() ?? ""));
+  const minDurationEditor = ctx.CreateEditor(String(resolveMinimumRecordingDuration(minDurationStore.Get())));
+  for (const { providerId, field, editor, display } of transcriptionEntries) {
+    editor.Changed.Connect((value) => {
+      if (syncing || !editor.Focused()) {
+        return;
+      }
+      updateConfig((config) => {
+        const values = config.transcription.providers[providerId] ??= {};
+        values[field.key] = value;
+      });
+    });
+    editor.FocusChanged.Connect((focused) => {
+      if (!focused) {
+        setEditorIfIdle(editor, display(currentConfig()));
+      }
+    });
+  }
+  const refineEditorEntries = [
+    { key: "baseUrl", editor: refineEditors.baseUrl },
+    { key: "model", editor: refineEditors.model },
+    { key: "instructions", editor: refineEditors.instructions }
+  ];
+  for (const { key, editor } of refineEditorEntries) {
+    editor.Changed.Connect((value) => {
+      if (syncing || !editor.Focused()) {
+        return;
+      }
+      updateConfig((config) => {
+        config.refine[key] = value;
+      });
+    });
+    editor.FocusChanged.Connect((focused) => {
+      if (!focused) {
+        setEditorIfIdle(editor, currentConfig().refine[key]);
+      }
+    });
+  }
+  for (const entry of secretEntries.values()) {
+    const { editor } = entry;
+    editor.Changed.Connect((value) => {
+      if (syncing || !editor.Focused()) {
+        return;
+      }
+      queueSecretSave(entry, value);
+    });
+    editor.FocusChanged.Connect((focused) => {
+      if (!focused) {
+        flushSecretSave(entry);
+      }
+    });
+    editor.Submitted.Connect(() => flushSecretSave(entry));
+  }
+  contextEditor.Changed.Connect((value) => {
+    if (syncing || !contextEditor.Focused()) {
+      return;
+    }
+    contextStore.Set(value);
+  });
+  contextEditor.FocusChanged.Connect((focused) => {
+    if (!focused) {
+      setEditorText(contextEditor, String(contextStore.Get() ?? ""));
+    }
+  });
+  const commitMinDuration = () => {
+    const normalized = resolveMinimumRecordingDuration(minDurationEditor.Text());
+    minDurationStore.Set(normalized);
+    setEditorText(minDurationEditor, String(normalized));
+  };
+  minDurationEditor.Changed.Connect((value) => {
+    if (syncing || !minDurationEditor.Focused()) {
+      return;
+    }
+    const trimmed = String(value ?? "").trim();
+    const parsed = Number(trimmed);
+    if (trimmed !== "" && Number.isFinite(parsed) && parsed >= MINIMUM_RECORDING_DURATION_MIN_MS && parsed <= MINIMUM_RECORDING_DURATION_MAX_MS) {
+      minDurationStore.Set(Math.round(parsed));
+    }
+  });
+  minDurationEditor.FocusChanged.Connect((focused) => {
+    if (!focused) {
+      commitMinDuration();
+    }
+  });
+  minDurationEditor.Submitted.Connect(() => commitMinDuration());
+  configStore.Changed.Connect(() => {
+    resetConnections();
+    syncEditors();
+    changed.Fire();
+  });
+  contextStore.Changed.Connect(() => {
+    syncEditors();
+    changed.Fire();
+  });
+  audioQualityStore.Changed.Connect(() => changed.Fire());
+  minDurationStore.Changed.Connect(() => {
+    syncEditors();
+    changed.Fire();
+  });
+  Promise.resolve().then(() => secretStore.ensureLoaded()).catch((error) => onError?.(error)).then(() => hydrateSecrets());
+  function currentConfig() {
+    return normalizeProcessingConfig(configStore.Get(), providers);
+  }
+  function updateConfig(mutator) {
+    if (disposed) {
+      return;
+    }
+    const config = currentConfig();
+    mutator(config);
+    configStore.Set(normalizeProcessingConfig(config, providers));
+  }
+  function setEditorText(editor, text) {
+    const next = String(text ?? "");
+    if (editor.Text() === next) {
+      return;
+    }
+    const previous = syncing;
+    syncing = true;
+    try {
+      editor.SetText(next);
+    } finally {
+      syncing = previous;
+    }
+  }
+  function setEditorIfIdle(editor, text) {
+    if (!editor.Focused()) {
+      setEditorText(editor, text);
+    }
+  }
+  function syncEditors() {
+    if (disposed) {
+      return;
+    }
+    const config = currentConfig();
+    for (const { editor, display } of transcriptionEntries) {
+      setEditorIfIdle(editor, display(config));
+    }
+    for (const { key, editor } of refineEditorEntries) {
+      setEditorIfIdle(editor, config.refine[key]);
+    }
+    setEditorIfIdle(contextEditor, String(contextStore.Get() ?? ""));
+    setEditorIfIdle(minDurationEditor, String(resolveMinimumRecordingDuration(minDurationStore.Get())));
+  }
+  function hydrateSecrets() {
+    if (disposed) {
+      return;
+    }
+    for (const entry of secretEntries.values()) {
+      if (entry.editor.Focused() || entry.timer != null || entry.pending !== undefined) {
         continue;
       }
-      seen.add(message);
-      messages.push(message);
-      if (messages.length >= 3) {
-        break;
-      }
+      setEditorText(entry.editor, secretStore.value(entry.providerId, entry.field.key));
     }
-    return messages.join(" ");
+    changed.Fire();
   }
-  function describeIssue(issue, provider, providerId, role, input) {
-    const providerLabel = provider?.manifest?.label ?? providerId ?? "";
-    if (!issue || typeof issue !== "object") {
-      return i18n.T("settings.issues.check", { provider: providerLabel });
+  function queueSecretSave(entry, value) {
+    entry.pending = String(value ?? "");
+    resetConnections();
+    if (entry.timer != null) {
+      clearTimeout(entry.timer);
     }
-    const code = typeof issue.code === "string" ? issue.code : "";
-    const path = typeof issue.path === "string" ? issue.path : "";
-    let field = null;
-    if (path.startsWith("providers.") && provider) {
-      const key = path.split(".").pop();
-      field = (provider.manifest.fields || []).find((item) => item.key === key) || null;
-    } else if (path.startsWith("values.") && provider) {
-      const key = path.slice("values.".length);
-      const fields = provider.manifest.selectionFields || [];
-      field = fields.find((item) => item.key === key && (item.inputs === undefined || item.inputs.includes(input))) || fields.find((item) => item.key === key) || null;
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      flushSecretSave(entry);
+    }, SECRET_DEBOUNCE_MS);
+  }
+  function flushSecretSave(entry) {
+    if (entry.timer != null) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
     }
-    if (code === "required") {
-      if (field) {
-        return i18n.T("settings.issues.required", {
-          provider: providerLabel,
-          field: fieldLabel(field)
+    if (entry.pending === undefined) {
+      return;
+    }
+    const value = entry.pending;
+    entry.pending = undefined;
+    const chainKey = keyOf(entry.providerId, entry.field.key);
+    const previous = secretChains.get(chainKey) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(async () => {
+      const ok = await secretStore.set(entry.providerId, entry.field.key, value);
+      if (!ok) {
+        if (!disposed && !secretErrorShown) {
+          secretErrorShown = true;
+          toast.Error(i18n.T("toast.secretFailed"), i18n.T("toast.secretFailed.description"));
+        }
+        return;
+      }
+      secretErrorShown = false;
+      if (!disposed) {
+        changed.Fire();
+      }
+    }).catch((error) => onError?.(error));
+    secretChains.set(chainKey, next);
+  }
+  function flushPendingSecretSaves() {
+    for (const entry of secretEntries.values()) {
+      flushSecretSave(entry);
+    }
+    return Promise.all([...secretChains.values()]);
+  }
+  function resetConnection(role) {
+    const state = connection[role];
+    state.seq += 1;
+    state.status = "idle";
+    state.error = null;
+  }
+  function resetConnections() {
+    resetConnection("primary");
+    resetConnection("refine");
+  }
+  function runConnectionTest(role) {
+    const state = connection[role];
+    if (disposed || state.status === "running") {
+      return;
+    }
+    const seq = ++state.seq;
+    state.status = "running";
+    state.error = null;
+    changed.Fire();
+    (async () => {
+      await flushPendingSecretSaves();
+      if (disposed || state.seq !== seq) {
+        return;
+      }
+      try {
+        await testConnection({
+          config: currentConfig(),
+          providers,
+          secrets: secretStore.snapshot(),
+          transport,
+          role
         });
+        if (disposed || state.seq !== seq) {
+          return;
+        }
+        state.status = "ok";
+        state.error = null;
+      } catch (error) {
+        if (disposed || state.seq !== seq) {
+          return;
+        }
+        state.status = "error";
+        state.error = error;
       }
-      return i18n.T("settings.issues.incomplete", { provider: providerLabel });
+      changed.Fire();
+    })().catch((error) => onError?.(error));
+  }
+  function switchTranscriptionProvider(providerId) {
+    if (!providerId) {
+      return;
     }
-    if (code === "invalid" && field) {
-      if (field.key === "endpoint") {
-        return i18n.T("settings.issues.endpointInvalid", { provider: providerLabel });
+    updateConfig((config) => {
+      if (config.transcription.provider !== providerId) {
+        selectTranscriptionProvider(config, providerId, providers);
       }
-      return i18n.T("settings.issues.invalid", {
-        provider: providerLabel,
-        field: fieldLabel(field)
-      });
-    }
-    return i18n.T("settings.issues.check", { provider: providerLabel });
+    });
+  }
+  function renderPage() {
+    const config = currentConfig();
+    const inspection = inspectProcessing(toCoreConfig(config, providers), providers, secretStore.snapshot());
+    return view.render({
+      config,
+      inspection,
+      connection,
+      audioQuality: resolveAudioQuality(audioQualityStore.Get()),
+      editors: {
+        transcription: (providerId, fieldKey) => transcriptionEntryByKey.get(keyOf(providerId, fieldKey)).editor,
+        secret: (providerId, fieldKey) => secretEntries.get(keyOf(providerId, fieldKey)).editor,
+        refine: refineEditors,
+        context: contextEditor,
+        minDuration: minDurationEditor
+      },
+      actions: {
+        switchProvider: switchTranscriptionProvider,
+        updateTranscription: (providerId, fieldKey, value) => {
+          updateConfig((config) => {
+            const values = config.transcription.providers[providerId] ??= {};
+            values[fieldKey] = value;
+          });
+        },
+        updateRefine: (patch) => updateConfig((config) => Object.assign(config.refine, patch)),
+        setAudioQuality: (value) => audioQualityStore.Set(resolveAudioQuality(value)),
+        testConnection: runConnectionTest
+      }
+    });
   }
   function dispose() {
     disposed = true;
+    resetConnections();
     for (const entry of secretEntries.values()) {
       if (entry.timer != null) {
         clearTimeout(entry.timer);
@@ -3077,20 +2893,6 @@ function createSettingsPage({
       }
     }
   }
-  const entries = [
-    { id: "toas-primary-provider", title: i18n.T("settings.primary.provider.title"), keywords: "provider primary transcription" },
-    { id: "toas-primary-model", title: i18n.T("settings.field.model"), keywords: "model primary" },
-    { id: "toas-primary-endpoint", title: i18n.T("settings.field.endpoint"), keywords: "endpoint url primary" },
-    { id: "toas-primary-key", title: i18n.T("settings.field.apiKey"), keywords: "api key secret primary" },
-    { id: "toas-refine-enabled", title: i18n.T("settings.refine.enable.title"), keywords: "refine" },
-    { id: "toas-refine-provider", title: i18n.T("settings.refine.provider.title"), keywords: "refine provider" },
-    { id: "toas-refine-model", title: i18n.T("settings.field.model"), keywords: "refine model" },
-    { id: "toas-refine-instructions", title: i18n.T("settings.refine.instructions.title"), keywords: "refine instructions" },
-    { id: "toas-refine-on-error", title: i18n.T("settings.refine.onError.title"), keywords: "refine failure fallback abort" },
-    { id: "toas-context", title: i18n.T("settings.context.title"), keywords: "context terms names background" },
-    { id: "toas-audio-quality", title: i18n.T("settings.audio.quality.title"), keywords: "audio quality sample rate" },
-    { id: "toas-min-duration", title: i18n.T("settings.audio.minDuration.title"), keywords: "recording minimum duration" }
-  ];
   return {
     spec() {
       return {
@@ -3098,46 +2900,15 @@ function createSettingsPage({
         title: i18n.T("settings.title"),
         description: i18n.T("settings.description"),
         icon: "mic",
-        entries,
+        entries: createSettingsEntries(i18n),
         render: renderPage
       };
     },
-    hydrateSecrets,
     dispose
   };
-  function displayProviderFieldValue(config, providerId, field) {
-    const stored = config.providers?.[providerId]?.[field.key];
-    if (stored != null && !(field.type === "url" && !String(stored).trim())) {
-      return String(stored);
-    }
-    return field.default !== undefined ? String(field.default) : "";
-  }
-  function selectionDisplayValue(config, role, providerId, input, field) {
-    if (config[role].provider === providerId) {
-      return String(config[role].values[field.key] ?? field.default ?? "");
-    }
-    const remembered = config.selectionValues[role]?.[providerId];
-    if (remembered && remembered[field.key] != null) {
-      return String(remembered[field.key]);
-    }
-    const defaults = providers.get(providerId)?.manifest?.defaults?.[input] || {};
-    return String(field.default ?? defaults[field.key] ?? "");
-  }
 }
-function secretKeyOf(providerId, fieldKey) {
+function keyOf(providerId, fieldKey) {
   return providerId + ":" + fieldKey;
-}
-function providerEditorKey(providerId, fieldKey) {
-  return "provider:" + providerId + ":" + fieldKey;
-}
-function secretEditorKey(providerId, fieldKey) {
-  return "secret:" + providerId + ":" + fieldKey;
-}
-function selectionEditorKey(role, providerId, fieldKey) {
-  return "selection:" + role + ":" + providerId + ":" + fieldKey;
-}
-function editorKeyToNodeKey(key) {
-  return "editor-" + key.replace(/[^A-Za-z0-9_-]/g, "-");
 }
 
 // src/transport.js
@@ -3391,6 +3162,7 @@ module.exports = plugin.defineWindow((ctx) => {
     changed,
     toast: Toast,
     menu: Menu,
+    transport,
     onError: logError
   });
   settingsContribution = ctx.AddSettingsPage(settings.spec());

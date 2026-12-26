@@ -3,6 +3,7 @@ import {
   AUDIO_QUALITY_IDS,
   bytesToBase64,
   createAudioInput,
+  createSilentWav,
   parseWav,
   resolveAudioQuality,
   resolveMaxSeconds,
@@ -44,6 +45,27 @@ describe("WAV parsing", () => {
   test("rejects malformed recordings", () => {
     expect(() => parseWav(new Uint8Array([1, 2, 3]))).toThrow();
     expect(() => parseWav(new Uint8Array(44))).toThrow();
+  });
+
+  test("creates a decodable silent PCM16 WAV for connection checks", () => {
+    const wav = createSilentWav(16000, 250);
+    expect(wav.length).toBe(8044);
+    const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+    expect(Buffer.from(wav.subarray(0, 4)).toString()).toBe("RIFF");
+    expect(Buffer.from(wav.subarray(8, 12)).toString()).toBe("WAVE");
+    expect(Buffer.from(wav.subarray(12, 16)).toString()).toBe("fmt ");
+    expect(Buffer.from(wav.subarray(36, 40)).toString()).toBe("data");
+    expect(view.getUint32(4, true)).toBe(wav.length - 8);
+    expect(view.getUint32(16, true)).toBe(16);
+    expect(view.getUint16(20, true)).toBe(1);
+    expect(view.getUint16(22, true)).toBe(1);
+    expect(view.getUint32(24, true)).toBe(16000);
+    expect(view.getUint32(28, true)).toBe(32000);
+    expect(view.getUint16(32, true)).toBe(2);
+    expect(view.getUint16(34, true)).toBe(16);
+    expect(view.getUint32(40, true)).toBe(8000);
+    expect(wav.subarray(44).every((byte) => byte === 0)).toBe(true);
+    expect(parseWav(wav)).toMatchObject({ sampleRate: 16000, durationMs: 250 });
   });
 
   test("builds the Core audio input", () => {
