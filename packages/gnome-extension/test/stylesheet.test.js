@@ -61,16 +61,18 @@ test('every prefs.css class is referenced by Preferences code', () => {
   // libadwaita built-ins the CSS reuses, not toas-owned classes.
   const adwaitaBuiltins = new Set(['card'])
 
-  // libadwaita internal CSS nodes styled structurally (row.combo,
-  // label.title, .header .body, banner variants): they target widget
-  // internals, so Preferences code cannot reference them by class name.
-  const libadwaitaNodes = new Set(['body', 'combo', 'error', 'header', 'spin', 'switch', 'title', 'warning'])
+  // libadwaita internal CSS nodes styled structurally (.header .body,
+  // banner variants): they target widget internals, so Preferences code
+  // cannot reference them by class name.
+  const libadwaitaNodes = new Set(['body', 'error', 'header', 'warning'])
 
   const sources = ['prefs.js', 'ui/prefs/pages.js', 'ui/prefs/widgets.js'].map(f => read(`${rootDir}/${f}`)).join('\n')
   const used = usedClasses(sources)
   const dead = [...defined].filter(c => !used.has(c) && !adwaitaBuiltins.has(c) && !libadwaitaNodes.has(c))
 
   expectEqual(dead.sort().join(','), '', `unused classes: ${dead.join(', ')}`)
+  // Non-text rows must not steal accent title color on initial page focus.
+  expectEqual(/row\.(?:combo|spin|switch):focus-within/.test(css), false)
 })
 
 test('matrix capsule keeps the compact circular profile in error state', () => {

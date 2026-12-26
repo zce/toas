@@ -67,7 +67,7 @@ and only to providers that support it.
 Voice input text and retained recordings are kept locally for history and retry, bounded
 by your retention settings and removable from the top-bar menu.
 
-For a zero-retention tier, turn on **Private mode** in Preferences (**Recording & Privacy**). New voice inputs
+For a zero-retention tier, turn on **Private mode** in Preferences (**General → Local History**). New voice inputs
 are transcribed, refined, and inserted as usual, but nothing is written to history and each
 recording is deleted as soon as processing finishes — including recordings from failed
 attempts, which are not retained for retry while Private mode is on.
@@ -181,10 +181,11 @@ provider = qwen
 model    = qwen-audio-3.1-asr-flash
 ```
 
+The Model, optional Language (MiMo), and Endpoint override live under Transcription's
+**Advanced** section, with the active model summarized on the collapsed row.
 The Model field accepts any model ID, while each Provider uses one fixed API contract.
 For Qwen, that contract is synchronous Audio-ASR HTTP (the `input_audio`
 envelope). Models using other protocols are not supported by that Provider.
-An endpoint override is available for advanced configurations.
 
 Doubao with `volc.bigasr.auc_turbo` (BigASR Flash) and MiMo with
 `mimo-v2.5-asr` are also supported for transcription.
@@ -200,9 +201,9 @@ that may help processing.
 Providers that support Context receive the text verbatim. Providers without Context support
 never receive it.
 
-Use **Copy AI prompt** in the Context group header to copy a self-contained optimization
+Use **Copy prompt** directly beneath the Context editor to copy a self-contained optimization
 prompt containing your current Context and recent local history (without secrets or file
-paths), ready to paste into any AI agent.
+paths), ready to paste into any AI assistant.
 
 ### Refine
 
@@ -211,9 +212,10 @@ OpenAI-compatible Chat Completions endpoint (for example OpenAI, Ollama, OpenRou
 DeepSeek, vLLM, or MiMo).
 
 Enable **Refine** in Preferences and configure the **Base URL**, **API key**, **Model**,
-**Reasoning**, and your own **Instructions**. When Refine is enabled, **Copy AI prompt**
-in the Refine header copies a prompt comparing your recent raw and refined outputs so an
-AI agent can help tighten your Instructions.
+and your own **Instructions** (**Reasoning** and **If refine fails** live under Refine's
+**Advanced** section). Use **Copy prompt** beneath the Instructions editor to copy a
+prompt comparing your recent raw and refined outputs so an AI assistant can help tighten
+your Instructions.
 
 The **If refine fails** setting controls what happens when Refine fails:
 
@@ -299,7 +301,7 @@ failed voice inputs also offer retry while their recording is still retained.
 
 Retry reprocesses the stored recording and updates the history entry in place without pasting.
 
-The **Private mode** switch in Preferences (**Recording & Privacy**) suspends retention for new voice inputs.
+The **Private mode** switch in Preferences (**General → Local History**) suspends retention for new voice inputs.
 Existing history stays visible and `Clear History` keeps working while it is on.
 
 History is stored under:

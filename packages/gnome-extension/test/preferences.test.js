@@ -7,7 +7,10 @@ import { secretKey } from '../core/process.js'
 import { normalizeProcessingConfig, toCoreConfig } from '../host/config.js'
 import {
   buildOptimizationPrompt,
+  CONTEXT_PLACEHOLDER,
+  envPlaceholder,
   evaluateProcessingState,
+  INSTRUCTIONS_PLACEHOLDER,
   normalizeEndpointOverride,
   panelPositionSubtitle,
   shouldOpenProcessingFirst
@@ -77,23 +80,42 @@ test('evaluateProcessingState prioritizes Transcription errors and styles Refine
   expectEqual(healthy.banner, { revealed: false, style: null, title: '' })
 })
 
-test('evaluateProcessingState reports custom and environment endpoint overrides', () => {
+test('evaluateProcessingState summarizes Transcription and Refine Advanced state', () => {
   const secrets = { [secretKey('qwen', 'key')]: 'secret' }
 
   const def = evaluate({ secrets })
   expectEqual(def.transcriptionAdvanced.hasEndpoint, true)
-  expectEqual(def.transcriptionAdvanced.subtitle, '')
+  expectEqual(def.transcriptionAdvanced.subtitle, 'qwen-audio-3.1-asr-flash')
+  expectEqual(def.refineAdvanced.subtitle, '')
 
   const env = evaluate({
     secrets,
     envLookup: () => ({ name: 'TOAS_QWEN_ENDPOINT', value: 'https://env.example.test' })
   })
-  expectEqual(env.transcriptionAdvanced.subtitle, 'Using TOAS_QWEN_ENDPOINT')
+  expectEqual(env.transcriptionAdvanced.subtitle, 'qwen-audio-3.1-asr-flash · Using TOAS_QWEN_ENDPOINT')
 
   const customConfig = normalizeProcessingConfig({}, providers)
   customConfig.transcription.providers.qwen.endpoint = 'https://custom.example.test/gen'
+  customConfig.refine.reasoningEffort = 'none'
+  customConfig.refine.onError = 'abort'
   const custom = evaluate({ config: customConfig, secrets })
-  expectEqual(custom.transcriptionAdvanced.subtitle, 'Custom endpoint')
+  expectEqual(custom.transcriptionAdvanced.subtitle, 'qwen-audio-3.1-asr-flash · Custom endpoint')
+  expectEqual(custom.refineAdvanced.subtitle, 'Reasoning off · Fail on error')
+
+  const mimoConfig = normalizeProcessingConfig({ transcription: { provider: 'mimo', providers: { mimo: { model: 'mimo-v2.5-asr', language: 'zh' } } } }, providers)
+  const mimo = evaluate({ config: mimoConfig, secrets: { [secretKey('mimo', 'key')]: 'secret' } })
+  expectEqual(mimo.transcriptionAdvanced.subtitle, 'mimo-v2.5-asr · zh')
+
+  const missingModel = normalizeProcessingConfig({ transcription: { provider: 'qwen', providers: { qwen: { model: '' } } } }, providers)
+  expectEqual(evaluate({ config: missingModel, secrets }).transcriptionAdvanced.subtitle, 'Model required')
+})
+
+test('envPlaceholder and multiline placeholders provide actionable examples', () => {
+  expectEqual(envPlaceholder({ fallback: 'Paste API key', envNames: ['TOAS_QWEN_API_KEY'], activeEnv: { name: 'TOAS_QWEN_API_KEY' } }), 'Using TOAS_QWEN_API_KEY')
+  expectEqual(envPlaceholder({ fallback: 'Paste API key', envNames: ['TOAS_QWEN_API_KEY'] }), 'Paste API key, or set TOAS_QWEN_API_KEY')
+  expectEqual(envPlaceholder({ fallback: 'https://api.openai.com/v1', envNames: [] }), 'https://api.openai.com/v1')
+  expectTruthy(CONTEXT_PLACEHOLDER.includes('Example:'))
+  expectTruthy(INSTRUCTIONS_PLACEHOLDER.includes('Example:'))
 })
 
 test('normalizeEndpointOverride, panelPositionSubtitle, and initial page selection', () => {

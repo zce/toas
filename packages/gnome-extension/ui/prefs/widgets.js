@@ -7,12 +7,27 @@ import GLib from 'gi://GLib'
 import Gtk from 'gi://Gtk'
 
 import { activeEnvVar } from '../../host/config.js'
+import { envPlaceholder } from './model.js'
 
 const BARE_MODIFIERS = new Set([
   Gdk.KEY_Shift_L, Gdk.KEY_Shift_R, Gdk.KEY_Control_L, Gdk.KEY_Control_R,
   Gdk.KEY_Alt_L, Gdk.KEY_Alt_R, Gdk.KEY_Super_L, Gdk.KEY_Super_R,
   Gdk.KEY_Meta_L, Gdk.KEY_Meta_R
 ])
+
+// Displays placeholder text on the underlying Gtk.Text only while focused so
+// it never overlaps Adw.EntryRow's unfocused floating title.
+function attachFocusPlaceholder(row, getPlaceholder) {
+  const delegate = row.get_delegate?.()
+  if (!delegate || !('placeholder_text' in delegate)) return () => {}
+
+  const sync = () => {
+    delegate.placeholder_text = delegate.has_focus ? String(getPlaceholder() ?? '') : ''
+  }
+  delegate.connect('notify::has-focus', sync)
+  sync()
+  return sync
+}
 
 export function buildShortcutRow(settings, { title, subtitle }) {
   const label = new Adw.ShortcutLabel({ disabled_text: 'Disabled' })
@@ -136,7 +151,14 @@ export function buildSpinRow(settings, { key, title, subtitle = '', lower, upper
   return row
 }
 
-export function buildEnvAwareEntryRow({ title, text = '', secret = false, envNames = [], onChanged }) {
+export function buildEntryRow({ title, text = '', placeholder = '', onChanged }) {
+  const row = new Adw.EntryRow({ title, text: String(text ?? ''), use_markup: false })
+  if (placeholder) attachFocusPlaceholder(row, () => placeholder)
+  row.connect('changed', () => onChanged(row.get_text()))
+  return row
+}
+
+export function buildEnvAwareEntryRow({ title, text = '', secret = false, envNames = [], placeholder = '', onChanged }) {
   const row = secret
     ? new Adw.PasswordEntryRow({ title, use_markup: false })
     : new Adw.EntryRow({ title, use_markup: false })
@@ -144,10 +166,18 @@ export function buildEnvAwareEntryRow({ title, text = '', secret = false, envNam
   const envIcon = new Gtk.Image({ icon_name: 'emblem-ok-symbolic' })
   row.add_suffix(envIcon)
 
+  let activeEnv = null
+  const syncPlaceholder = attachFocusPlaceholder(row, () => envPlaceholder({
+    fallback: placeholder,
+    envNames,
+    activeEnv
+  }))
+
   const syncEnv = () => {
-    const match = !row.get_text().trim() ? activeEnvVar(envNames) : null
-    envIcon.visible = Boolean(match)
-    envIcon.tooltip_text = match ? `Using ${match.name}` : ''
+    activeEnv = !row.get_text().trim() ? activeEnvVar(envNames) : null
+    envIcon.visible = Boolean(activeEnv)
+    envIcon.tooltip_text = activeEnv ? `Using ${activeEnv.name}` : ''
+    syncPlaceholder()
   }
 
   row.text = String(text ?? '')
@@ -159,7 +189,16 @@ export function buildEnvAwareEntryRow({ title, text = '', secret = false, envNam
   return { row }
 }
 
-export function buildTextAreaRow({ title = null, text = '', placeholder = '', minHeight = 96, maxHeight = 220, onChanged = null, bindSettings = null }) {
+export function buildTextAreaRow({
+  title = null,
+  text = '',
+  placeholder = '',
+  minHeight = 220,
+  maxHeight = 440,
+  footer = null,
+  onChanged = null,
+  bindSettings = null
+}) {
   const row = new Adw.PreferencesRow({ activatable: false, selectable: false })
   row.add_css_class('toas-multiline-row')
   if (!title) row.add_css_class('toas-multiline-standalone')
@@ -202,6 +241,27 @@ export function buildTextAreaRow({ title = null, text = '', placeholder = '', mi
     box.append(overlay)
   } else {
     box.append(scroller)
+  }
+
+  if (footer) {
+    const bar = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 12 })
+    bar.add_css_class('toas-multiline-footer')
+
+    const hint = new Gtk.Label({ label: footer.hint, xalign: 0, hexpand: true, wrap: true })
+    hint.add_css_class('caption')
+    hint.add_css_class('dimmed')
+
+    const button = new Gtk.Button({
+      valign: Gtk.Align.CENTER,
+      tooltip_text: footer.tooltip ?? '',
+      child: new Adw.ButtonContent({ icon_name: 'edit-copy-symbolic', label: footer.buttonLabel })
+    })
+    button.add_css_class('flat')
+    button.connect('clicked', footer.onClicked)
+
+    bar.append(hint)
+    bar.append(button)
+    box.append(bar)
   }
 
   if (bindSettings) {
@@ -248,15 +308,4 @@ export function buildConnectionTestRow({ title = 'Connection', runTest }) {
       if (!busy) row.subtitle = ''
     }
   }
-}
-
-export function buildHeaderCopyButton({ label = 'Copy AI prompt', tooltip = '', onClicked }) {
-  const button = new Gtk.Button({
-    valign: Gtk.Align.CENTER,
-    tooltip_text: tooltip,
-    child: new Adw.ButtonContent({ icon_name: 'edit-copy-symbolic', label })
-  })
-  button.add_css_class('flat')
-  button.connect('clicked', onClicked)
-  return button
 }

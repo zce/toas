@@ -12,10 +12,7 @@
   margin: 10px 12px 2px;
 }
 
-.toas-multiline-row:focus-within .toas-multiline-caption,
-row.combo:focus-within label.title,
-row.spin:focus-within label.title,
-row.switch:focus-within label.title {
+.toas-multiline-row:focus-within .toas-multiline-caption {
   color: var(--accent-color);
 }
 
@@ -34,6 +31,11 @@ row.switch:focus-within label.title {
 
 .toas-multiline-standalone .toas-multiline-placeholder {
   margin-top: 10px;
+}
+
+.toas-multiline-footer {
+  border-top: 1px solid alpha(currentColor, 0.08);
+  padding: 6px 10px 6px 12px;
 }
 
 /* Compact preference editors do not need scroll-edge shadows. */

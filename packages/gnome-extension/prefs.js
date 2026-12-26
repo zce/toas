@@ -5,7 +5,7 @@ import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/
 
 import { providers as providerRegistry } from './core/providers/registry.js'
 import { shouldOpenProcessingFirst } from './ui/prefs/model.js'
-import { buildGeneralPage, buildProcessingPage, buildRecordingPage } from './ui/prefs/pages.js'
+import { buildGeneralPage, buildProcessingPage } from './ui/prefs/pages.js'
 
 export default class ToasPreferences extends ExtensionPreferences {
   fillPreferencesWindow(window) {
@@ -16,18 +16,16 @@ export default class ToasPreferences extends ExtensionPreferences {
       Gtk.StyleContext.remove_provider_for_display(Gdk.Display.get_default(), cssProvider)
       return false
     })
-    window.set_default_size(780, 760)
+    window.set_default_size(780, 800)
     window.search_enabled = false
 
     const generalPage = buildGeneralPage(settings)
     const processingPage = buildProcessingPage(settings, providerRegistry, {
       onToast: title => window.add_toast(new Adw.Toast({ title }))
     })
-    const recordingPage = buildRecordingPage(settings)
 
     window.add(generalPage)
     window.add(processingPage)
-    window.add(recordingPage)
 
     if (shouldOpenProcessingFirst(settings, providerRegistry)) {
       window.set_visible_page(processingPage)

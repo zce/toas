@@ -1,5 +1,5 @@
-// Pure Preferences view-model helpers, option tables, and AI optimization
-// prompt builder (zero GTK imports so every rule runs headless).
+// Pure Preferences view-model helpers, option tables, placeholders, and AI
+// optimization prompt builder (zero GTK imports so every rule runs headless).
 
 import { inspectSelection } from '../../core/process.js'
 import { activeEnvVar, primaryReady, refineProviderIdFor } from '../../host/config.js'
@@ -35,12 +35,34 @@ export const REFINE_REASONING_OPTIONS = [
   { value: 'none', label: 'Off' }
 ]
 
+export const CONTEXT_PLACEHOLDER = [
+  'Names, technical terms, or background sent verbatim to help recognition.',
+  '',
+  'Example:',
+  'Working on toas (GNOME Shell extension on Fedora Wayland).',
+  'Terms: PipeWire, libadwaita, GSettings, OpenAI-compatible, Qwen, MiMo.'
+].join('\n')
+
+export const INSTRUCTIONS_PLACEHOLDER = [
+  'Describe how Refine should clean up or rewrite the transcript.',
+  '',
+  'Example:',
+  'Remove filler words, fix punctuation, and keep technical terms in English.',
+  'Output only the final text without commentary.'
+].join('\n')
+
 export const panelPositionSubtitle = position =>
   position === 'center' ? 'Clock shifts by half the indicator width.' : ''
 
 export function normalizeEndpointOverride(text, defaultEndpoint = '') {
   const trimmed = String(text ?? '').trim()
   return !trimmed || (defaultEndpoint && trimmed === defaultEndpoint) ? undefined : trimmed
+}
+
+export function envPlaceholder({ fallback = '', envNames = [], activeEnv = null } = {}) {
+  if (activeEnv?.name) return `Using ${activeEnv.name}`
+  if (envNames?.[0]) return fallback ? `${fallback}, or set ${envNames[0]}` : `Set ${envNames[0]}`
+  return fallback
 }
 
 export function shouldOpenProcessingFirst(settings, providers) {
@@ -77,11 +99,12 @@ export function evaluateProcessingState({ config, coreConfig, secrets, providers
       description: describeContext(primaryLabel, primaryUses, refineEnabled, refineUses)
     },
     banner: describeBanner(primary, refine, config.refine, providers.get(refineProviderIdFor(providers))?.manifest?.label ?? ''),
-    transcriptionAdvanced: describeEndpoint(config, primaryProvider, envLookup)
+    transcriptionAdvanced: describeTranscriptionAdvanced(config, primaryProvider, envLookup),
+    refineAdvanced: describeRefineAdvanced(config.refine)
   }
 }
 
-// Builds a self-contained prompt that the user can copy into any AI agent
+// Builds a self-contained prompt that the user can copy into any AI assistant
 // (CLI or chat) to optimize their Context or Refine Instructions using recent
 // retained local history. Never includes credentials, endpoints, or file paths.
 export function buildOptimizationPrompt({
@@ -202,15 +225,40 @@ function describeBanner(primary, refine, refineConfig, refineLabel) {
   return { revealed: false, style: null, title: '' }
 }
 
-function describeEndpoint(config, provider, envLookup) {
-  const field = provider?.manifest?.fields?.find(item => item.key === 'endpoint' && item.type === 'url')
-  if (!field) return { hasEndpoint: false, value: '', defaultValue: '', subtitle: '' }
+function describeTranscriptionAdvanced(config, provider, envLookup) {
+  const entry = config.transcription?.providers?.[provider?.id] || {}
+  const model = String(entry.model ?? '').trim()
+  const parts = [model || 'Model required']
 
-  const stored = String(config.transcription?.providers?.[provider.id]?.endpoint ?? '').trim()
-  const defaultValue = String(field.default ?? '')
-  const envMatch = envLookup?.(field.env) ?? null
+  const hasLanguage = Boolean(provider?.manifest?.selectionFields?.some(field => field.key === 'language'))
+  const language = String(entry.language ?? '').trim()
+  if (hasLanguage && language && language.toLowerCase() !== 'auto') {
+    parts.push(language)
+  }
 
-  if (stored && stored !== defaultValue) return { hasEndpoint: true, value: stored, defaultValue, subtitle: 'Custom endpoint' }
-  if (envMatch) return { hasEndpoint: true, value: envMatch.value, defaultValue, subtitle: `Using ${envMatch.name}` }
-  return { hasEndpoint: true, value: defaultValue, defaultValue, subtitle: '' }
+  const endpointField = provider?.manifest?.fields?.find(item => item.key === 'endpoint' && item.type === 'url')
+  if (!endpointField) {
+    return { hasEndpoint: false, value: '', defaultValue: '', subtitle: parts.join(' · ') }
+  }
+
+  const stored = String(entry.endpoint ?? '').trim()
+  const defaultValue = String(endpointField.default ?? '')
+  const envMatch = envLookup?.(endpointField.env) ?? null
+
+  if (stored && stored !== defaultValue) {
+    parts.push('Custom endpoint')
+    return { hasEndpoint: true, value: stored, defaultValue, subtitle: parts.join(' · ') }
+  }
+  if (envMatch) {
+    parts.push(`Using ${envMatch.name}`)
+    return { hasEndpoint: true, value: envMatch.value, defaultValue, subtitle: parts.join(' · ') }
+  }
+  return { hasEndpoint: true, value: defaultValue, defaultValue, subtitle: parts.join(' · ') }
+}
+
+function describeRefineAdvanced(refineConfig = {}) {
+  const parts = []
+  if (refineConfig.reasoningEffort === 'none') parts.push('Reasoning off')
+  if (refineConfig.onError === 'abort') parts.push('Fail on error')
+  return { subtitle: parts.join(' · ') }
 }

@@ -1,4 +1,5 @@
-// Libadwaita Preferences pages: General, Processing, and Recording & Privacy.
+// Libadwaita Preferences pages: General (local behavior & retention) and
+// Processing (Transcription, Context, and optional Refine).
 
 import Adw from 'gi://Adw'
 import Gdk from 'gi://Gdk'
@@ -22,8 +23,10 @@ import { readRecentHistory } from '../../host/history.js'
 import {
   AUDIO_QUALITY_OPTIONS,
   buildOptimizationPrompt,
+  CONTEXT_PLACEHOLDER,
   CUE_OPTIONS,
   evaluateProcessingState,
+  INSTRUCTIONS_PLACEHOLDER,
   normalizeEndpointOverride,
   PANEL_POSITION_OPTIONS,
   panelPositionSubtitle,
@@ -33,8 +36,8 @@ import {
 import {
   buildComboRow,
   buildConnectionTestRow,
+  buildEntryRow,
   buildEnvAwareEntryRow,
-  buildHeaderCopyButton,
   buildShortcutRow,
   buildSpinRow,
   buildTextAreaRow
@@ -45,24 +48,25 @@ const addAll = (parent, items) => items.forEach(item => parent.add(item))
 export function buildGeneralPage(settings) {
   const page = new Adw.PreferencesPage({ name: 'general', title: 'General', icon_name: 'preferences-system-symbolic' })
 
-  const shortcutGroup = new Adw.PreferencesGroup({ title: 'Shortcut' })
-  shortcutGroup.add(buildShortcutRow(settings, { title: 'Push-to-talk', subtitle: 'Hold with modifiers, or press to toggle.' }))
-
-  const topBarGroup = new Adw.PreferencesGroup({ title: 'Top Bar' })
-  const currentPosition = settings.get_string('panel-position')
-  const positionRow = buildComboRow({
-    title: 'Top bar area',
-    subtitle: panelPositionSubtitle(currentPosition),
-    options: PANEL_POSITION_OPTIONS,
-    selectedValue: currentPosition,
-    onSelected: value => {
-      settings.set_string('panel-position', value)
-      positionRow.subtitle = panelPositionSubtitle(value)
-    }
-  })
-  addAll(topBarGroup, [
-    positionRow,
-    buildSpinRow(settings, { key: 'panel-index', title: 'Slot index', subtitle: 'Zero-based; -1 appends.', lower: -1, upper: 99, step: 1, page: 1, signed: true })
+  const recordingGroup = new Adw.PreferencesGroup({ title: 'Recording' })
+  addAll(recordingGroup, [
+    buildShortcutRow(settings, { title: 'Push-to-talk', subtitle: 'Hold with modifiers, or press to toggle.' }),
+    buildComboRow({
+      title: 'Audio quality',
+      subtitle: 'Higher sample rates shorten the maximum recording length.',
+      options: AUDIO_QUALITY_OPTIONS,
+      selectedValue: settings.get_string('audio-quality'),
+      onSelected: value => settings.set_string('audio-quality', value)
+    }),
+    buildSpinRow(settings, {
+      key: 'minimum-recording-duration',
+      title: 'Minimum duration',
+      subtitle: 'Ignore shorter recordings (ms).',
+      lower: 200,
+      upper: 2000,
+      step: 100,
+      page: 100
+    })
   ])
 
   const outputGroup = new Adw.PreferencesGroup({ title: 'Output' })
@@ -90,7 +94,33 @@ export function buildGeneralPage(settings) {
     soundRow('end', 'Stop sound', DEFAULT_END_CUE)
   ])
 
-  addAll(page, [shortcutGroup, topBarGroup, outputGroup, feedbackGroup])
+  const topBarGroup = new Adw.PreferencesGroup({ title: 'Top Bar' })
+  const currentPosition = settings.get_string('panel-position')
+  const positionRow = buildComboRow({
+    title: 'Top bar area',
+    subtitle: panelPositionSubtitle(currentPosition),
+    options: PANEL_POSITION_OPTIONS,
+    selectedValue: currentPosition,
+    onSelected: value => {
+      settings.set_string('panel-position', value)
+      positionRow.subtitle = panelPositionSubtitle(value)
+    }
+  })
+  addAll(topBarGroup, [
+    positionRow,
+    buildSpinRow(settings, { key: 'panel-index', title: 'Slot index', subtitle: 'Zero-based; -1 appends.', lower: -1, upper: 99, step: 1, page: 1, signed: true })
+  ])
+
+  const historyGroup = new Adw.PreferencesGroup({ title: 'Local History' })
+  const privateModeRow = new Adw.SwitchRow({ title: 'Private mode', subtitle: 'Pause saving new history and recordings; uploads unchanged.' })
+  settings.bind('private-mode', privateModeRow, 'active', Gio.SettingsBindFlags.DEFAULT)
+  addAll(historyGroup, [
+    privateModeRow,
+    buildSpinRow(settings, { key: 'history-limit', title: 'History entries', subtitle: 'Entries kept on this device.', lower: 1, upper: 1000, step: 1, page: 10 }),
+    buildSpinRow(settings, { key: 'recording-limit', title: 'Saved recordings', subtitle: 'Audio kept for retries; 0 saves none.', lower: 0, upper: 1000, step: 1, page: 10 })
+  ])
+
+  addAll(page, [recordingGroup, outputGroup, feedbackGroup, topBarGroup, historyGroup])
   return page
 }
 
@@ -122,23 +152,8 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
     Gdk.Display.get_default()?.get_clipboard().set(prompt)
     const hasSamples = history.some(entry => entry?.status === 'ok')
     const label = target === 'refine' ? 'Refine Instructions' : 'Context'
-    onToast?.(hasSamples ? `Copied AI prompt for ${label}` : `Copied AI prompt for ${label} (no local history yet)`)
+    onToast?.(hasSamples ? `Copied optimization prompt for ${label}` : `Copied optimization prompt for ${label} (no local history yet)`)
   }
-
-  const contextGroup = new Adw.PreferencesGroup({
-    title: 'Context',
-    header_suffix: buildHeaderCopyButton({
-      label: 'Copy AI prompt',
-      tooltip: 'Copy a prompt with recent history to optimize Context with an AI agent',
-      onClicked: () => copyOptimizationPrompt('context')
-    })
-  })
-  contextGroup.add(buildTextAreaRow({
-    placeholder: 'Names, technical terms, or background that help recognition.',
-    minHeight: 168,
-    maxHeight: 380,
-    bindSettings: { settings, key: 'context' }
-  }))
 
   const transcriptionGroup = new Adw.PreferencesGroup({ title: 'Transcription' })
   const transcriptionOptions = providerIdsFor(providers, 'audio').map(id => ({
@@ -180,20 +195,6 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       refreshMeta()
     }
 
-    for (const field of provider?.manifest?.selectionFields || []) {
-      const row = new Adw.EntryRow({
-        title: field.label,
-        text: String(entry[field.key] ?? provider.manifest.defaults?.audio?.[field.key] ?? ''),
-        use_markup: false
-      })
-      row.connect('changed', () => {
-        entry[field.key] = row.get_text()
-        saveConfig()
-        onEdited()
-      })
-      transcriptionDetailRows.push(row)
-    }
-
     const secretField = provider?.manifest?.fields?.find(field => field.type === 'secret')
     if (secretField) {
       transcriptionDetailRows.push(buildEnvAwareEntryRow({
@@ -201,6 +202,7 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
         text: readProviderSecret(settings, providerId, secretField.key),
         secret: true,
         envNames: secretField.env,
+        placeholder: 'Paste API key',
         onChanged: text => {
           writeProviderSecret(settings, providerId, secretField.key, text)
           onEdited()
@@ -210,20 +212,42 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
 
     transcriptionDetailRows.push(connection.row)
 
+    const advancedRows = []
+    for (const field of provider?.manifest?.selectionFields || []) {
+      const defaultValue = String(provider.manifest.defaults?.audio?.[field.key] ?? '')
+      advancedRows.push(buildEntryRow({
+        title: field.label,
+        text: String(entry[field.key] ?? defaultValue),
+        placeholder: defaultValue,
+        onChanged: text => {
+          entry[field.key] = text
+          saveConfig()
+          onEdited()
+        }
+      }))
+    }
+
     const endpointField = provider?.manifest?.fields?.find(field => field.key === 'endpoint' && field.type === 'url')
     if (endpointField) {
       const defaultEndpoint = String(endpointField.default ?? '')
       const effectiveEndpoint = toCoreConfig(config, providers, { resolveEnv: true }).providers?.[providerId]?.endpoint ?? defaultEndpoint
+      advancedRows.push(buildEntryRow({
+        title: endpointField.label,
+        text: String(effectiveEndpoint),
+        placeholder: defaultEndpoint,
+        onChanged: text => {
+          const override = normalizeEndpointOverride(text, defaultEndpoint)
+          if (override === undefined) delete entry[endpointField.key]
+          else entry[endpointField.key] = override
+          saveConfig()
+          onEdited()
+        }
+      }))
+    }
+
+    if (advancedRows.length > 0) {
       const expander = new Adw.ExpanderRow({ title: 'Advanced', subtitle: '', use_markup: false })
-      const endpointRow = new Adw.EntryRow({ title: endpointField.label, text: String(effectiveEndpoint), use_markup: false })
-      endpointRow.connect('changed', () => {
-        const override = normalizeEndpointOverride(endpointRow.get_text(), defaultEndpoint)
-        if (override === undefined) delete entry[endpointField.key]
-        else entry[endpointField.key] = override
-        saveConfig()
-        onEdited()
-      })
-      expander.add_row(endpointRow)
+      advancedRows.forEach(row => expander.add_row(row))
       transcriptionAdvancedRow = expander
       transcriptionDetailRows.push(expander)
     }
@@ -231,15 +255,23 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
     addAll(transcriptionGroup, transcriptionDetailRows)
   }
 
-  const refineCopyButton = buildHeaderCopyButton({
-    label: 'Copy AI prompt',
-    tooltip: 'Copy a prompt with recent history to optimize Refine Instructions with an AI agent',
-    onClicked: () => copyOptimizationPrompt('refine')
-  })
+  const contextGroup = new Adw.PreferencesGroup({ title: 'Context' })
+  contextGroup.add(buildTextAreaRow({
+    placeholder: CONTEXT_PLACEHOLDER,
+    minHeight: 220,
+    maxHeight: 440,
+    bindSettings: { settings, key: 'context' },
+    footer: {
+      hint: 'Improve with an AI assistant using recent history',
+      buttonLabel: 'Copy prompt',
+      tooltip: 'Copy a prompt containing your Context and recent local history for any AI assistant',
+      onClicked: () => copyOptimizationPrompt('context')
+    }
+  }))
+
   const refineGroup = new Adw.PreferencesGroup({
     title: 'Refine',
-    description: 'Optional OpenAI-compatible pass after transcription.',
-    header_suffix: refineCopyButton
+    description: 'Optional OpenAI-compatible pass after transcription.'
   })
   const refineProviderId = refineProviderIdFor(providers)
   const refineFields = providers.get(refineProviderId)?.manifest?.fields || []
@@ -256,18 +288,36 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   }
 
   const refineToggle = new Adw.SwitchRow({ title: 'Enable Refine', subtitle: 'Off uses raw transcription.', active: config.refine.enabled })
-  const refineModelRow = new Adw.EntryRow({ title: 'Model', text: config.refine.model, use_markup: false })
-  refineModelRow.connect('changed', () => {
-    config.refine.model = refineModelRow.get_text()
-    saveConfig()
-    onRefineEdited()
-  })
+
+  const refineAdvancedRow = new Adw.ExpanderRow({ title: 'Advanced', subtitle: '', use_markup: false })
+  refineAdvancedRow.add_row(buildComboRow({
+    title: 'Reasoning',
+    subtitle: 'Off sends reasoning_effort: none.',
+    options: REFINE_REASONING_OPTIONS,
+    selectedValue: config.refine.reasoningEffort,
+    onSelected: value => {
+      config.refine.reasoningEffort = value
+      saveConfig()
+      onRefineEdited()
+    }
+  }))
+  refineAdvancedRow.add_row(buildComboRow({
+    title: 'If refine fails',
+    options: REFINE_ON_ERROR_OPTIONS,
+    selectedValue: config.refine.onError,
+    onSelected: value => {
+      config.refine.onError = value
+      saveConfig()
+      refreshMeta()
+    }
+  }))
 
   const refineDetailRows = [
     buildEnvAwareEntryRow({
       title: refineUrlField?.label ?? 'Base URL',
       text: config.refine.baseUrl,
       envNames: refineUrlField?.env ?? [],
+      placeholder: 'https://api.openai.com/v1',
       onChanged: text => {
         config.refine.baseUrl = text.trim()
         saveConfig()
@@ -279,50 +329,45 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       text: readProviderSecret(settings, refineProviderId, refineSecretField?.key ?? 'key'),
       secret: true,
       envNames: refineSecretField?.env ?? [],
+      placeholder: 'Paste API key',
       onChanged: text => {
         writeProviderSecret(settings, refineProviderId, refineSecretField?.key ?? 'key', text)
         onRefineEdited()
       }
     }).row,
-    refineModelRow,
-    buildComboRow({
-      title: 'Reasoning',
-      subtitle: 'Off sends reasoning_effort: none.',
-      options: REFINE_REASONING_OPTIONS,
-      selectedValue: config.refine.reasoningEffort,
-      onSelected: value => {
-        config.refine.reasoningEffort = value
+    buildEntryRow({
+      title: 'Model',
+      text: config.refine.model,
+      placeholder: 'e.g. gpt-4o-mini, gemma4',
+      onChanged: text => {
+        config.refine.model = text
         saveConfig()
         onRefineEdited()
       }
     }),
+    refineConnection.row,
     buildTextAreaRow({
       title: 'Instructions',
       text: config.refine.instructions,
-      placeholder: 'Describe how to rewrite the transcript.',
-      minHeight: 180,
-      maxHeight: 420,
+      placeholder: INSTRUCTIONS_PLACEHOLDER,
+      minHeight: 260,
+      maxHeight: 520,
+      footer: {
+        hint: 'Improve with an AI assistant comparing raw & refined history',
+        buttonLabel: 'Copy prompt',
+        tooltip: 'Copy a prompt containing your Instructions and recent raw/refined history for any AI assistant',
+        onClicked: () => copyOptimizationPrompt('refine')
+      },
       onChanged: text => {
         config.refine.instructions = text
         saveConfig()
       }
     }),
-    buildComboRow({
-      title: 'If refine fails',
-      options: REFINE_ON_ERROR_OPTIONS,
-      selectedValue: config.refine.onError,
-      onSelected: value => {
-        config.refine.onError = value
-        saveConfig()
-        refreshMeta()
-      }
-    }),
-    refineConnection.row
+    refineAdvancedRow
   ]
 
   const syncRefineVisibility = () => {
     const enabled = Boolean(config.refine.enabled)
-    refineCopyButton.visible = enabled
     refineDetailRows.forEach(row => { row.visible = enabled })
   }
   refineToggle.connect('notify::active', () => {
@@ -354,6 +399,7 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
     else contextGroup.add_css_class('toas-context-unused')
 
     if (transcriptionAdvancedRow) transcriptionAdvancedRow.subtitle = state.transcriptionAdvanced.subtitle
+    refineAdvancedRow.subtitle = state.refineAdvanced.subtitle
 
     banner.remove_css_class('warning')
     banner.remove_css_class('error')
@@ -371,34 +417,6 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   syncRefineVisibility()
   refreshMeta()
 
-  addAll(page, [contextGroup, transcriptionGroup, refineGroup])
-  return page
-}
-
-export function buildRecordingPage(settings) {
-  const page = new Adw.PreferencesPage({ name: 'recording', title: 'Recording & Privacy', icon_name: 'security-medium-symbolic' })
-
-  const recordingGroup = new Adw.PreferencesGroup({ title: 'Recording' })
-  addAll(recordingGroup, [
-    buildComboRow({
-      title: 'Audio quality',
-      subtitle: 'Higher sample rates shorten the maximum recording length.',
-      options: AUDIO_QUALITY_OPTIONS,
-      selectedValue: settings.get_string('audio-quality'),
-      onSelected: value => settings.set_string('audio-quality', value)
-    }),
-    buildSpinRow(settings, { key: 'minimum-recording-duration', title: 'Minimum duration', subtitle: 'Ignore shorter recordings (ms).', lower: 200, upper: 2000, step: 100, page: 100 })
-  ])
-
-  const historyGroup = new Adw.PreferencesGroup({ title: 'Local History' })
-  const privateModeRow = new Adw.SwitchRow({ title: 'Private mode', subtitle: 'Pause saving new history and recordings; uploads unchanged.' })
-  settings.bind('private-mode', privateModeRow, 'active', Gio.SettingsBindFlags.DEFAULT)
-  addAll(historyGroup, [
-    privateModeRow,
-    buildSpinRow(settings, { key: 'history-limit', title: 'History entries', subtitle: 'Entries kept on this device.', lower: 1, upper: 1000, step: 1, page: 10 }),
-    buildSpinRow(settings, { key: 'recording-limit', title: 'Saved recordings', subtitle: 'Audio kept for retries; 0 saves none.', lower: 0, upper: 1000, step: 1, page: 10 })
-  ])
-
-  addAll(page, [recordingGroup, historyGroup])
+  addAll(page, [transcriptionGroup, contextGroup, refineGroup])
   return page
 }
