@@ -77,7 +77,8 @@ test('manifest support is discovery only and resolved capabilities are explicit'
   expectEqual(resolved.capabilities, {
     inputs: ['audio'],
     instructions: false,
-    context: true
+    context: true,
+    contextMaxChars: 2000
   })
 })
 

@@ -53,7 +53,12 @@ class QwenProvider extends Provider {
     return {
       input: 'audio',
       config: { endpoint, model: values.model?.trim() || '' },
-      capabilities: { inputs: ['audio'], instructions: false, context: true },
+      capabilities: {
+        inputs: ['audio'],
+        instructions: false,
+        context: true,
+        contextMaxChars: CONTEXT_MESSAGE_LIMIT * CONTEXT_MESSAGE_COUNT
+      },
       issues
     }
   }

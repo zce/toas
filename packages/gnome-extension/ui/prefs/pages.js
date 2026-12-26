@@ -137,16 +137,14 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   let lastState = null
 
   const copyOptimizationPrompt = (target, history = readRecentHistory(30)) => {
-    const providerId = config.transcription.provider
-    const providerLabel = providers.get(providerId)?.manifest?.label ?? providerId
+    const capabilities = lastState?.primary?.capabilities
     const prompt = buildOptimizationPrompt({
       target,
       context: settings.get_string('context'),
       instructions: config.refine.instructions,
       refineEnabled: config.refine.enabled,
-      transcriptionProvider: providerId,
-      transcriptionLabel: providerLabel,
-      transcriptionSupportsContext: Boolean(lastState?.primary?.capabilities?.context),
+      transcriptionSupportsContext: Boolean(capabilities?.context),
+      transcriptionContextMaxChars: capabilities?.contextMaxChars ?? null,
       history
     })
     Gdk.Display.get_default()?.get_clipboard().set(prompt)

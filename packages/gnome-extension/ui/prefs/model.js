@@ -40,7 +40,7 @@ export const CONTEXT_PLACEHOLDER = [
   '',
   'Example:',
   'Working on toas (GNOME Shell extension on Fedora Wayland).',
-  'Terms: PipeWire, libadwaita, GSettings, OpenAI-compatible, Qwen, MiMo.'
+  'Terms: PipeWire, libadwaita, GSettings, OpenAI-compatible, TypeScript.'
 ].join('\n')
 
 export const INSTRUCTIONS_PLACEHOLDER = [
@@ -94,7 +94,6 @@ export function evaluateProcessingState({ config, coreConfig, secrets, providers
   })
 
   const primaryProvider = providers.get(coreConfig.primary.provider)
-  const primaryLabel = primaryProvider?.manifest?.label ?? coreConfig.primary.provider
   const primaryUses = Boolean(primary.capabilities?.context)
   const refineEnabled = Boolean(config.refine?.enabled)
   const refineUses = Boolean(refineEnabled && refine.capabilities?.context)
@@ -104,7 +103,7 @@ export function evaluateProcessingState({ config, coreConfig, secrets, providers
     refine,
     context: {
       supported: primaryUses || refineUses,
-      description: describeContext(primaryLabel, primaryUses, refineEnabled, refineUses)
+      description: describeContext(primaryUses, refineEnabled, refineUses)
     },
     banner: describeBanner(primary, refine, config.refine, providers.get(refineProviderIdFor(providers))?.manifest?.label ?? ''),
     transcriptionAdvanced: describeTranscriptionAdvanced(config, primaryProvider, envLookup),
@@ -120,9 +119,8 @@ export function buildOptimizationPrompt({
   context = '',
   instructions = '',
   refineEnabled = false,
-  transcriptionProvider = 'qwen',
-  transcriptionLabel = 'Qwen',
   transcriptionSupportsContext = true,
+  transcriptionContextMaxChars = null,
   history = []
 } = {}) {
   const samples = formatHistorySamples(history)
@@ -157,10 +155,10 @@ export function buildOptimizationPrompt({
     '## How toas uses Context',
     '- Context is free-text reference knowledge (names, acronyms, technical terms, project background, preferred spellings) sent verbatim.',
     '- Do NOT put rewrite or formatting rules in Context — those belong in Refine Instructions.',
-    `- Active transcription provider: ${transcriptionLabel} (${transcriptionSupportsContext ? 'uses Context' : 'does not use Context'}).`
+    `- Active transcription provider ${transcriptionSupportsContext ? 'uses Context' : 'does not use Context'}.`
   ]
-  if (transcriptionProvider === 'qwen') {
-    rules.push('- Qwen Audio-ASR accepts up to 2,000 characters (5 turns × 400 chars); keep Context concise and high-signal.')
+  if (transcriptionSupportsContext && Number.isFinite(transcriptionContextMaxChars) && transcriptionContextMaxChars > 0) {
+    rules.push(`- Active transcription provider accepts up to ${transcriptionContextMaxChars.toLocaleString('en-US')} characters of Context; keep it concise and high-signal.`)
   }
   if (refineEnabled) {
     rules.push('- Refine is enabled and also receives Context alongside Instructions.')
@@ -225,11 +223,11 @@ function singleLine(text) {
   return String(text ?? '').replace(/\s+/g, ' ').trim()
 }
 
-function describeContext(primaryLabel, primaryUses, refineEnabled, refineUses) {
-  if (primaryUses && refineUses) return `Shared reference text — used by Transcription (${primaryLabel}) and Refine.`
-  if (primaryUses) return `Shared reference text — used by Transcription (${primaryLabel}).`
-  if (refineUses) return `Shared reference text — used by Refine (not used by ${primaryLabel} transcription).`
-  return refineEnabled ? 'Not used by current providers.' : `Not used by ${primaryLabel} transcription.`
+function describeContext(primaryUses, refineEnabled, refineUses) {
+  if (primaryUses && refineUses) return 'Reference text used by Transcription and Refine.'
+  if (primaryUses) return 'Reference text used by Transcription.'
+  if (refineUses) return 'Reference text used by Refine only.'
+  return refineEnabled ? 'Not used by the selected providers.' : 'Not used by the selected transcription provider.'
 }
 
 function describeBanner(primary, refine, refineConfig, refineLabel) {

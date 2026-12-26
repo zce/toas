@@ -32,7 +32,7 @@ test('evaluateProcessingState describes Context usage across all provider combin
 
   const qwenOnly = evaluate({ secrets: qwenKey })
   expectEqual(qwenOnly.context.supported, true)
-  expectEqual(qwenOnly.context.description, 'Shared reference text — used by Transcription (Qwen).')
+  expectEqual(qwenOnly.context.description, 'Reference text used by Transcription.')
 
   const bothConfig = normalizeProcessingConfig({}, providers)
   bothConfig.refine.enabled = true
@@ -40,12 +40,12 @@ test('evaluateProcessingState describes Context usage across all provider combin
   bothConfig.refine.model = 'gpt-4o-mini'
   const both = evaluate({ config: bothConfig, secrets: { ...qwenKey, ...refineKey } })
   expectEqual(both.context.supported, true)
-  expectEqual(both.context.description, 'Shared reference text — used by Transcription (Qwen) and Refine.')
+  expectEqual(both.context.description, 'Reference text used by Transcription and Refine.')
 
   const mimoOnlyConfig = normalizeProcessingConfig({ transcription: { provider: 'mimo' } }, providers)
   const mimoOnly = evaluate({ config: mimoOnlyConfig, secrets: mimoKey })
   expectEqual(mimoOnly.context.supported, false)
-  expectEqual(mimoOnly.context.description, 'Not used by MiMo transcription.')
+  expectEqual(mimoOnly.context.description, 'Not used by the selected transcription provider.')
 
   const mimoPlusRefineConfig = normalizeProcessingConfig({ transcription: { provider: 'mimo' } }, providers)
   mimoPlusRefineConfig.refine.enabled = true
@@ -53,7 +53,7 @@ test('evaluateProcessingState describes Context usage across all provider combin
   mimoPlusRefineConfig.refine.model = 'gpt-4o-mini'
   const mimoPlusRefine = evaluate({ config: mimoPlusRefineConfig, secrets: { ...mimoKey, ...refineKey } })
   expectEqual(mimoPlusRefine.context.supported, true)
-  expectEqual(mimoPlusRefine.context.description, 'Shared reference text — used by Refine (not used by MiMo transcription).')
+  expectEqual(mimoPlusRefine.context.description, 'Reference text used by Refine only.')
 })
 
 test('evaluateProcessingState prioritizes Transcription errors and styles Refine issues by onError', () => {
@@ -172,9 +172,8 @@ test('buildOptimizationPrompt builds Context and Refine prompts with recent hist
     context: 'Projects: toas, GNOME Shell',
     instructions: 'Fix punctuation only.',
     refineEnabled: true,
-    transcriptionProvider: 'qwen',
-    transcriptionLabel: 'Qwen',
     transcriptionSupportsContext: true,
+    transcriptionContextMaxChars: 2000,
     history
   })
 
@@ -187,20 +186,19 @@ test('buildOptimizationPrompt builds Context and Refine prompts with recent hist
   expectEqual(contextPrompt.includes('Bearer secret-token'), false)
   expectEqual(contextPrompt.includes('/secret/path/1.wav'), false)
 
-  // Non-Qwen provider without Refine omits Qwen limit and Refine sections.
-  const mimoPrompt = buildOptimizationPrompt({
+  // Provider without Context capability or char cap omits limit and Refine sections.
+  const noContextPrompt = buildOptimizationPrompt({
     target: 'context',
     context: '',
     refineEnabled: false,
-    transcriptionProvider: 'mimo',
-    transcriptionLabel: 'MiMo',
     transcriptionSupportsContext: false,
+    transcriptionContextMaxChars: null,
     history: []
   })
-  expectEqual(mimoPrompt.includes('2,000 characters'), false)
-  expectEqual(mimoPrompt.includes('Current Refine Instructions'), false)
-  expectTruthy(mimoPrompt.includes('does not use Context'))
-  expectTruthy(mimoPrompt.includes('No local history entries available'))
+  expectEqual(noContextPrompt.includes('2,000 characters'), false)
+  expectEqual(noContextPrompt.includes('Current Refine Instructions'), false)
+  expectTruthy(noContextPrompt.includes('does not use Context'))
+  expectTruthy(noContextPrompt.includes('No local history entries available'))
 
   // Refine prompt focuses on Instructions and includes Context as reference.
   const refinePrompt = buildOptimizationPrompt({
