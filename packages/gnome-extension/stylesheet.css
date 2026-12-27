@@ -24,9 +24,10 @@
   background-color: st-lighten(#ee3d5c, 8%);
 }
 
+/* Lightened from the HUD's private violet (#ae94ff) for legibility on the panel. */
 .toas-status-icon.toas-private,
 .panel-button.toas-private {
-  color: st-lighten(-st-accent-color, 0.4);
+  color: #c7b4ff;
 }
 
 /* --- History menu (ui/indicator.js) ----------------------------------------- */

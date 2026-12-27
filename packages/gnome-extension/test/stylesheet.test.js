@@ -94,8 +94,8 @@ test('stylesheet and prefs stylesheets stay separate', () => {
   const prefsCss = read(`${rootDir}/prefs.css`)
 
   // St-only syntax in prefs.css would not parse in GTK4.
-  expectEqual(shellCss.includes('-st-accent'), true)
-  expectEqual(prefsCss.includes('-st-accent'), false)
+  expectEqual(shellCss.includes('st-lighten('), true)
+  expectEqual(prefsCss.includes('st-lighten('), false)
 })
 
 await run()
