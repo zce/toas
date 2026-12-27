@@ -649,6 +649,16 @@ describe("settings page", () => {
       "settings.connection.success"
     );
 
+    const refineModelEditor = findRow(root, "toas-refine-model").control.props.editor;
+    refineModelEditor.Focus();
+    refineModelEditor.SetText("custom-model");
+    refineModelEditor.Blur();
+    root = h.render();
+    expect(h.configStore.Get().refine.model).toBe("custom-model");
+    expect(findRow(root, "toas-transcription-connection").props.description).toBe(
+      "settings.connection.success"
+    );
+
     const endpointEditor = findRow(root, "toas-transcription-endpoint").control.props.editor;
     endpointEditor.Focus();
     endpointEditor.SetText("https://custom.qwen.test/asr");

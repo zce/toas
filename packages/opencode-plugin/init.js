@@ -2653,7 +2653,7 @@ function createSettingsPage({
       updateConfig((config) => {
         const values = config.transcription.providers[providerId] ??= {};
         values[field.key] = value;
-      });
+      }, "primary");
     });
     editor.FocusChanged.Connect((focused) => {
       if (!focused) {
@@ -2673,7 +2673,7 @@ function createSettingsPage({
       }
       updateConfig((config) => {
         config.refine[key] = value;
-      });
+      }, "refine");
     });
     editor.FocusChanged.Connect((focused) => {
       if (!focused) {

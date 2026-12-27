@@ -124,10 +124,13 @@ export function createSettingsPage({
       if (syncing || !editor.Focused()) {
         return;
       }
-      updateConfig((config) => {
-        const values = (config.transcription.providers[providerId] ??= {});
-        values[field.key] = value;
-      });
+      updateConfig(
+        (config) => {
+          const values = (config.transcription.providers[providerId] ??= {});
+          values[field.key] = value;
+        },
+        "primary"
+      );
     });
     editor.FocusChanged.Connect((focused) => {
       if (!focused) {
@@ -146,9 +149,12 @@ export function createSettingsPage({
       if (syncing || !editor.Focused()) {
         return;
       }
-      updateConfig((config) => {
-        config.refine[key] = value;
-      });
+      updateConfig(
+        (config) => {
+          config.refine[key] = value;
+        },
+        "refine"
+      );
     });
     editor.FocusChanged.Connect((focused) => {
       if (!focused) {
