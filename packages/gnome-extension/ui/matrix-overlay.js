@@ -143,8 +143,8 @@ export class MatrixOverlayView {
     const active = this._privateMode && this._isMatrixMode()
     for (const actor of [this._glow, this._overlay]) {
       if (!actor) continue
-      actor.remove_style_class_name('toas-matrix-private')
       if (active) actor.add_style_class_name('toas-matrix-private')
+      else actor.remove_style_class_name('toas-matrix-private')
     }
   }
 
@@ -185,23 +185,24 @@ export class MatrixOverlayView {
     this._overlay.can_focus = matrixVisible
 
     this._syncPrivateSurface()
+    const sameVisibleMode = matrixVisible && mode === previousMode && !this._hiding
     if (matrixVisible) {
       if (mode !== previousMode || this._hiding) {
         const targetWidth = mode === 'recording' ? HUD_RECORD_WIDTH : HUD_PROCESS_WIDTH
         this._matrix.remove_all_transitions()
-        if (previousMode === 'recording' && mode === 'busy' && animated) {
+        if (!this._hiding && previousMode === 'recording' && mode === 'busy' && animated) {
           this._matrix.ease({ width: targetWidth, duration: 260, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE })
         } else {
           this._matrix.width = targetWidth
         }
       }
+      this._matrix.queue_repaint()
     } else {
       this._matrix.remove_all_transitions()
       this._fadeGlowOut(180)
       this._stopAnimation()
     }
-    this._matrix.queue_repaint()
-    this._reposition()
+    if (!sameVisibleMode) this._reposition()
   }
 
   setOnCancelRequested(handler) {

@@ -447,6 +447,18 @@ test('width transitions transplant phosphor from the active frame instead of a s
   r.paint(ctx(), 161, MATRIX_HEIGHT, s)
   expectEqual(r.temporary.width, 161)
   expectTruthy(maxHead(r.temporary) <= baseline + .02, 'narrowing must not revive an old temporary frame')
+
+  const lit = signal()
+  const live = new MatrixRenderer()
+  live.paint(ctx(), RECORD_WIDTH, MATRIX_HEIGHT, lit)
+  const sourceTail = Math.max(...live._grid(RECORD_WIDTH).tail[0])
+  const narrowed = live._grid(161, true)
+  expectTruthy(Math.max(...narrowed.tail[0]) >= sourceTail - 1e-6, 'transplant must carry the active tail into a narrowed grid')
+
+  lit.pushRms(0)
+  lit.advance(.03, 'recording')
+  live.paint(ctx(), 161, MATRIX_HEIGHT, lit)
+  expectTruthy(Math.max(...live.temporary.tail[0]) > .25, 'narrowing must keep active tail phosphor from the previous frame')
 })
 
 test('private mode uses a distinct violet palette while cancel stays amber', () => {
@@ -475,9 +487,25 @@ test('private mode uses a distinct violet palette while cancel stays amber', () 
   expectTruthy(privateTint.red > normalTint.red + .08, 'private recording must shift toward violet')
   expectTruthy(privateTint.green < normalTint.green - .02, 'private recording must not stay blue/cyan')
 
+  const busy = signal()
+  busy.setProcessingPattern('flow')
+  advanceFor(busy, .5, 'busy')
+  const busyNormal = ctx()
+  const busyPrivate = ctx()
+  r.paint(busyNormal, PROCESS_WIDTH, MATRIX_HEIGHT, busy)
+  r.paint(busyPrivate, PROCESS_WIDTH, MATRIX_HEIGHT, busy, 0, 0, { private: true })
+  const busyNormalTint = tint(busyNormal)
+  const busyPrivateTint = tint(busyPrivate)
+  expectTruthy(busyPrivateTint.red > busyNormalTint.red + .08, 'private processing must shift toward violet')
+  expectTruthy(busyPrivateTint.green < busyNormalTint.green - .02, 'private processing must not stay blue/cyan')
+
+  const hovered = ctx()
+  r.paint(hovered, RECORD_WIDTH, MATRIX_HEIGHT, s, 1, 0, { pointer: .5, cancel: false, private: true })
+  expectTruthy(amber(hovered).length > 10, 'hover CANCEL must remain amber in private mode')
+
   const cancelled = ctx()
-  r.paint(cancelled, RECORD_WIDTH, MATRIX_HEIGHT, s, 1, .5, { pointer: .5, cancel: true, private: true })
-  expectTruthy(amber(cancelled).length > 10, 'cancel must remain amber in private mode')
+  r.paint(cancelled, RECORD_WIDTH, MATRIX_HEIGHT, s, 0, .5, { pointer: .5, cancel: true, private: true })
+  expectTruthy(amber(cancelled).length > 10, 'cancel exit must remain amber in private mode')
 })
 
 test('non-finite rms, zero/negative steps, and empty surfaces stay finite', () => {
@@ -491,7 +519,9 @@ test('non-finite rms, zero/negative steps, and empty surfaces stay finite', () =
   const r = new MatrixRenderer()
   expectEqual(r.paint(ctx(), 0, MATRIX_HEIGHT, s), 0)
   expectEqual(r.paint(ctx(), RECORD_WIDTH, 0, s), 0)
+  expectEqual(r.paint(ctx(), Infinity, MATRIX_HEIGHT, s), 0)
   expectEqual(r.paintSurface(ctx(), 0, HUD_HEIGHT, s), 0)
+  expectEqual(r.paintSurface(ctx(), Infinity, HUD_HEIGHT, s), 0)
 
   const drawing = ctx()
   expectTruthy(r.paint(drawing, RECORD_WIDTH, MATRIX_HEIGHT, s) > 0)

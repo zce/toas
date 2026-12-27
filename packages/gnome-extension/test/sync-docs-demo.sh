@@ -20,6 +20,11 @@ tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 awk -v begin="$begin" -v end="$end" -v src="$src" '
   $0 == begin {
+    if (seen) {
+      failed = 1
+      exit 1
+    }
+    seen = 1
     print
     while ((getline line < src) > 0) {
       sub(/^export /, "", line)
@@ -30,8 +35,18 @@ awk -v begin="$begin" -v end="$end" -v src="$src" '
     skipping = 1
     next
   }
-  $0 == end { skipping = 0; next }
+  $0 == end {
+    if (!seen || !skipping) {
+      failed = 1
+      exit 1
+    }
+    skipping = 0
+    next
+  }
   !skipping { print }
+  END {
+    if (failed || !seen || skipping) exit 1
+  }
 ' "$demo" > "$tmp"
-mv "$tmp" "$demo"
+cat "$tmp" > "$demo"
 echo "synced $src -> $demo"

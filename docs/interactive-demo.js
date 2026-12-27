@@ -438,9 +438,10 @@ class MatrixRenderer {
   }
 
   paint(cr, width, height, model, hover = 0, exit = 0, options = null) {
-    if (!(width > 0) || !(height > 0)) return 0
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return 0
 
     const grid = this._grid(width, true)
+    width = grid.width
     const { cols, colX, edge, glyph, head, tail, ys, sampleBright, segDy, segInv } = grid
     const samples = grid.samples
     const sub = SAMPLES_PER_COLUMN
@@ -634,10 +635,15 @@ class MatrixRenderer {
       const colOffset = col * ROWS
       const x = colX[col]
       const center = x - width / 2
-      const pointerDistance = Math.min(1, Math.abs(center - pointerX) / (width * 0.5))
-      const localMorph = smooth(clamp(hoverAmount * 1.8 - pointerDistance * 0.8))
-      const focus = Math.exp(-Math.pow((center - pointerX) / 10, 2)) * hoverAmount
-      const cursor = Math.exp(-Math.pow((center - pointerX) / 4.5, 2)) * hoverAmount
+      let localMorph = 0
+      let focus = 0
+      let cursor = 0
+      if (hoverAmount > 0) {
+        const pointerDistance = Math.min(1, Math.abs(center - pointerX) / (width * 0.5))
+        localMorph = smooth(clamp(hoverAmount * 1.8 - pointerDistance * 0.8))
+        focus = Math.exp(-Math.pow((center - pointerX) / 10, 2)) * hoverAmount
+        cursor = Math.exp(-Math.pow((center - pointerX) / 4.5, 2)) * hoverAmount
+      }
       const s0 = Math.max(0, col - 3) * sub
       const s1 = Math.min((col + 3) * sub, samples - 1)
 
@@ -721,12 +727,18 @@ class MatrixRenderer {
         const bright = Math.min(0.97, power * power * 1.15 * (1 + 0.35 * focus + 0.45 * cursor)) * (0.34 + 0.66 * fresh)
         const warning = clamp(localMorph * (glyph[n] ? 0.88 : 0.10) + cursor * 0.22 + (cancel ? 0.32 + 0.5 * exitEase : 0), 0, 0.92)
 
-        const r = mix(mix(baseR, coreR, bright), mix(AMBER[0], AMBER_CORE[0], bright), warning)
-        const g = mix(mix(baseG, coreG, bright), mix(AMBER[1], AMBER_CORE[1], bright), warning)
-        const b = mix(mix(baseB, coreB, bright), mix(AMBER[2], AMBER_CORE[2], bright), warning)
+        let r = mix(baseR, coreR, bright)
+        let g = mix(baseG, coreG, bright)
+        let b = mix(baseB, coreB, bright)
+        if (warning > 0) {
+          r = mix(r, mix(AMBER[0], AMBER_CORE[0], bright), warning)
+          g = mix(g, mix(AMBER[1], AMBER_CORE[1], bright), warning)
+          b = mix(b, mix(AMBER[2], AMBER_CORE[2], bright), warning)
+        }
 
-        if (power > 0.06) {
-          cr.setSourceRGBA(r, g, b, 0.11 * power * power * mask * (1 + 0.5 * focus))
+        const haloAlpha = 0.11 * power * power * mask * (1 + 0.5 * focus)
+        if (haloAlpha >= 0.002) {
+          cr.setSourceRGBA(r, g, b, haloAlpha)
           cr.arc(x, ROW_Y[row], radius * 1.7, 0, TAU)
           cr.fill()
         }
@@ -742,7 +754,7 @@ class MatrixRenderer {
   }
 
   paintSurface(cr, width, height, model, hover = 0, exit = 0, options = null) {
-    if (!(width > 0) || !(height > 0)) return 0
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return 0
     const scale = height / MATRIX_HEIGHT
     const designWidth = Math.round(width / scale)
     cr.translate((width - designWidth * scale) / 2, 0)

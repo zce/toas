@@ -61,7 +61,7 @@ export default class ToasExtension extends Extension {
         cues: this._earcons,
         onStateChanged: (state, message) => this._indicator?.render(state, message)
       })
-      this._overlay.setOnCancelRequested?.(() => this._orchestrator?.cancel())
+      this._overlay.setOnCancelRequested(() => this._orchestrator?.cancel())
 
       this._onboarding = new OnboardingManager({
         settings: this._settings,
