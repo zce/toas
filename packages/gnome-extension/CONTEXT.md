@@ -29,7 +29,7 @@ An optional enhancement of a voice input's primary processing that applies Instr
 _Avoid_: Independent operation, standalone workflow
 
 **Processing stage**:
-One observable step of a voice input after recording finishes: Transcribing, optional Refining, and text delivery as Inserting or Copying. Host state names use these stage names directly.
+One observable step of a voice input after recording finishes: Transcribing, optional Refining, and text delivery as Inserting (host state outputting) or Copying (host state copying). Host states represent these stages directly.
 _Avoid_: Processing pattern, Flow, Pulse, Sweep (as stage names)
 
 **Processing pattern**:

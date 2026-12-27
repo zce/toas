@@ -83,8 +83,8 @@ test('matrix capsule keeps the compact circular profile in error state', () => {
 
   const radius = css.match(/\.toas-matrix-overlay\s*\{[^}]*border-radius:\s*(\d+)px;/)
   expectEqual(Number(radius?.[1]) * 2 >= HUD_HEIGHT, true)
-  expectEqual(/\.toas-matrix-error-label\s*\{[^}]*padding:\s*0 16px;/.test(css), true)
-  expectEqual(/this\._overlay = new St\.Button\(\{[^}]*height: HUD_HEIGHT,/.test(view), true)
+  expectEqual(/\.toas-matrix-error-label\s*\{[^}]*padding:\s*0\s+16px\s*;/.test(css), true)
+  expectEqual(/this\._overlay\s*=\s*new\s+St\.Button\(\{[\s\S]*?\bheight:\s*HUD_HEIGHT\b/.test(view), true)
 })
 
 test('stylesheet and prefs stylesheets stay separate', () => {

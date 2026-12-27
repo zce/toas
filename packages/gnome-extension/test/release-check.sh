@@ -26,6 +26,25 @@ rm -rf "$tmp"
 step "Import graph"
 gjs -m test/imports.test.js >/dev/null 2>&1 && echo "ok" || { echo "FAILED"; rc=1; }
 
+step "Docs interactive demo sync"
+demo="../../docs/interactive-demo.js"
+if [ -f "$demo" ]; then
+  begin='// BEGIN SYNCED: packages/gnome-extension/ui/matrix-hud.js'
+  end='// END SYNCED: packages/gnome-extension/ui/matrix-hud.js'
+  if diff -u <(sed 's/^export //' ui/matrix-hud.js) <(awk -v begin="$begin" -v end="$end" '
+    $0 == begin { syncing = 1; next }
+    $0 == end { syncing = 0; next }
+    syncing
+  ' "$demo") >/dev/null; then
+    echo "ok"
+  else
+    echo "FAILED: docs/interactive-demo.js is out of sync with ui/matrix-hud.js (run ./test/sync-docs-demo.sh)"
+    rc=1
+  fi
+else
+  echo "skipped (standalone package)"
+fi
+
 step "Metadata"
 gjs -m test/metadata.test.js >/dev/null 2>&1 && echo "ok" || { echo "FAILED"; rc=1; }
 

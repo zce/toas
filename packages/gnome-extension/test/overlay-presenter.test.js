@@ -8,6 +8,7 @@ class FakeOverlayView {
     this.renders = []
     this.modes = []
     this.privateFlags = []
+    this.monitors = []
     this.hideCalls = 0
     this.showCalls = 0
     this.resetCalls = 0
@@ -20,6 +21,7 @@ class FakeOverlayView {
   setLevel(level) { this.level = level }
   resetLevels() { this.resetCalls++ }
   setPrivate(enabled) { this.privateFlags.push(enabled) }
+  setMonitor(index) { this.monitors.push(index) }
   setOnCancelRequested(handler) { this.onCancelRequested = handler }
   destroy() { this.destroyed++ }
 }
@@ -37,6 +39,18 @@ test('idle hides the overlay, preserves mode for fade-out, and clears pending er
   presenter.render('error', 'boom')
   presenter.render('idle')
   expectEqual(presenter._timer, null)
+  presenter.destroy()
+})
+
+test('unknown states hide instead of showing an empty overlay', () => {
+  const view = new FakeOverlayView()
+  const presenter = new ToasOverlayPresenter({ view })
+
+  presenter.render('unknown')
+  expectEqual(view.renders, [])
+  expectEqual(view.modes, [])
+  expectEqual(view.showCalls, 0)
+  expectEqual(view.hideCalls, 1)
   presenter.destroy()
 })
 
@@ -79,6 +93,9 @@ test('busy states emit truthful stage labels and private mode delegates cleanly'
   presenter.setPrivate(true)
   presenter.setPrivate(false)
   expectEqual(view.privateFlags, [true, false])
+
+  presenter.setMonitor(2)
+  expectEqual(view.monitors, [2])
   presenter.destroy()
 })
 

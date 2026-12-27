@@ -18,27 +18,27 @@ export class ToasOverlayPresenter {
   }
 
   setOnCancelRequested(handler) {
-    this._view.setOnCancelRequested?.(handler)
+    this._view.setOnCancelRequested(handler)
   }
 
   setMonitor(monitorIndex) {
-    this._view.setMonitor?.(monitorIndex)
+    this._view.setMonitor(monitorIndex)
   }
 
   setPrivate(enabled) {
-    this._view.setPrivate?.(Boolean(enabled))
+    this._view.setPrivate(Boolean(enabled))
   }
 
   render(state, message = '') {
     this._generation++
     this._clearTimer()
 
-    if (state === 'idle') {
+    const mode = state === 'recording' ? 'recording' : state === 'error' ? 'error' : Object.hasOwn(STATE_LABELS, state) ? 'busy' : 'hidden'
+    if (mode === 'hidden') {
       this._view.hide()
       return
     }
 
-    const mode = state === 'recording' ? 'recording' : state === 'error' ? 'error' : Object.hasOwn(STATE_LABELS, state) ? 'busy' : 'hidden'
     const error = mode === 'error'
     this._view.render(state, error ? message || 'Voice input failed' : STATE_LABELS[state] ?? '')
     this._view.setMode(mode)
@@ -58,12 +58,12 @@ export class ToasOverlayPresenter {
   }
 
   resetLevels() {
-    this._view.resetLevels?.()
+    this._view.resetLevels()
   }
 
   destroy() {
     this._clearTimer()
-    this._view.destroy?.()
+    this._view.destroy()
   }
 
   _clearTimer() {

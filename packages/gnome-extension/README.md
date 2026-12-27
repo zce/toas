@@ -74,6 +74,9 @@ attempts, which are not retained for retry while Private mode is on.
 
 Private mode stays enabled until you turn it off. Existing history remains available.
 
+While a private voice input is active, the HUD uses a violet palette and glow instead of
+the usual blue/cyan to mark the private run; the amber CANCEL interaction is unchanged.
+
 Private mode changes only what `toas` keeps on your disk. It does not change what is
 uploaded.
 

@@ -12,8 +12,7 @@ import {
   RECORD_WIDTH,
   PROCESS_WIDTH,
   MATRIX_HEIGHT,
-  MATRIX_STEP,
-  MATRIX_FPS
+  MATRIX_STEP
 } from '../ui/matrix-hud.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
@@ -61,22 +60,10 @@ const signal = () => {
   return s
 }
 
-const light = drawing => drawing.dots.reduce((sum, dot) => sum + dot.color[3], 0)
 const amber = drawing => drawing.dots.filter(dot => dot.color[0] > dot.color[2] && dot.color[3] > .2)
 const powerSum = grid => grid.power.reduce((sum, value) => sum + value, 0)
 const powerAt = (grid, col, row) => grid.power[col * 11 + row]
-
-test('compact layout uses integer bounds and preserves the design grid', () => {
-  expectEqual(HUD_RECORD_WIDTH, 148)
-  expectEqual(HUD_PROCESS_WIDTH, 122)
-  expectEqual(HUD_HEIGHT, 36)
-  expectEqual(HUD_EXIT_WIDTH, 41)
-  expectEqual(RECORD_WIDTH, 164)
-  expectEqual(PROCESS_WIDTH, 136)
-  expectEqual(MATRIX_HEIGHT, 40)
-  expectEqual(MATRIX_STEP, 3.5)
-  expectEqual(MATRIX_FPS, 30)
-})
+const maxHead = grid => Math.max(...grid.head[0], ...grid.head[1])
 
 test('auto level keeps room noise silent while soft and loud speech light the field', () => {
   const room = new MatrixSignal()
@@ -99,6 +86,8 @@ test('auto level keeps room noise silent while soft and loud speech light the fi
 
   const meter = new AutoLevel()
   expectEqual(meter.level(loudness(.0006)), 0)
+  meter.step(-20, .1)
+  expectTruthy(meter.peak > -30, 'meter state must change before reset is checked')
   meter.reset()
   expectEqual(meter.peak, -30)
   expectEqual(meter.room, -55)
@@ -141,6 +130,38 @@ test('recording draws a bounded braided trace that follows the voice and settles
   expectTruthy(powerSum(grid) < before * .5, 'silence must fade the trace')
 })
 
+test('voice brightness travels left to right with the trace', () => {
+  const s = new MatrixSignal()
+  const r = new MatrixRenderer()
+  for (let i = 0; i < 12; i++) {
+    s.pushRms(.0006)
+    s.advance(.1, 'recording')
+  }
+  r.paint(ctx(), RECORD_WIDTH, MATRIX_HEIGHT, s)
+  const grid = r._grid(RECORD_WIDTH)
+  const zonePowers = () => {
+    let left = 0
+    let right = 0
+    for (let col = 0; col < grid.cols; col++) {
+      let sum = 0
+      for (let row = 0; row < 11; row++) sum += powerAt(grid, col, row)
+      if (grid.colX[col] < RECORD_WIDTH * .33) left += sum
+      else if (grid.colX[col] > RECORD_WIDTH * .67) right += sum
+    }
+    return { left, right }
+  }
+  const before = zonePowers()
+  for (let i = 0; i < 6; i++) {
+    s.pushRms(.025)
+    s.advance(.03, 'recording')
+  }
+  r.paint(ctx(), RECORD_WIDTH, MATRIX_HEIGHT, s)
+  const after = zonePowers()
+  expectTruthy(after.left > after.right * 1.5, 'a voice onset must light the left side before the right')
+  expectTruthy(after.left > before.left + 5, 'voice brightness must move with the trace')
+  expectTruthy(after.right < before.right + 2, 'the right side must lag behind the onset')
+})
+
 test('a new recording unfolds from the middle into the full dot field', () => {
   const s = new MatrixSignal()
   const r = new MatrixRenderer()
@@ -152,7 +173,7 @@ test('a new recording unfolds from the middle into the full dot field', () => {
   for (let col = 0; col < grid.cols; col++) {
     let max = 0
     for (let row = 0; row < 11; row++) max = Math.max(max, powerAt(grid, col, row))
-    if (max > .25) litColumns.push(grid.xy[col * 11 * 2])
+    if (max > .25) litColumns.push(grid.colX[col])
   }
   expectTruthy(litColumns.length > 0)
   expectTruthy(litColumns.every(x => Math.abs(x - RECORD_WIDTH / 2) < RECORD_WIDTH / 3))
@@ -203,10 +224,6 @@ test('hover reveals CANCEL outward from the pointer and press boosts the glyph',
   const quiet = new MatrixSignal()
   const r = new MatrixRenderer()
 
-  const idle = ctx()
-  r.paint(idle, RECORD_WIDTH, MATRIX_HEIGHT, quiet, 1, 0, { pointer: .5 })
-  expectEqual(amber(idle).length, 63, 'full hover must light the whole CANCEL glyph')
-
   const partial = ctx()
   r.paint(partial, RECORD_WIDTH, MATRIX_HEIGHT, quiet, .35, 0, { pointer: .1 })
   const grid = r._grid(RECORD_WIDTH)
@@ -218,7 +235,7 @@ test('hover reveals CANCEL outward from the pointer and press boosts the glyph',
     for (let row = 0; row < 11; row++) {
       if (!grid.glyph[col * 11 + row]) continue
       const power = powerAt(grid, col, row)
-      if (grid.xy[col * 11 * 2] < RECORD_WIDTH / 2) {
+      if (grid.colX[col] < RECORD_WIDTH / 2) {
         leftGlyph += power
         leftCount++
       } else {
@@ -236,16 +253,16 @@ test('hover reveals CANCEL outward from the pointer and press boosts the glyph',
 
   const full = ctx()
   r.paint(full, RECORD_WIDTH, MATRIX_HEIGHT, quiet, 1, 0, { pointer: .5 })
-  let glyphMax = 1
+  let glyphMin = 1
   let nonGlyphMax = 0
   for (let col = 0; col < grid.cols; col++) {
     for (let row = 0; row < 11; row++) {
       const power = powerAt(grid, col, row)
-      if (grid.glyph[col * 11 + row]) glyphMax = Math.min(glyphMax, power)
+      if (grid.glyph[col * 11 + row]) glyphMin = Math.min(glyphMin, power)
       else nonGlyphMax = Math.max(nonGlyphMax, power)
     }
   }
-  expectTruthy(glyphMax > .9, 'every glyph cell must be fully lit at full hover')
+  expectTruthy(glyphMin > .9, 'every glyph cell must be fully lit at full hover')
   expectTruthy(nonGlyphMax < .5, 'non-glyph cells must stay dim')
 
   const unpressed = ctx()
@@ -266,6 +283,8 @@ test('processing stages map to distinct patterns that stay active', () => {
   expectEqual(processingPatternForState('outputting'), 'sweep')
   expectEqual(processingPatternForState('copying'), 'sweep')
   expectEqual(processingPatternForState('recording'), null)
+  expectEqual(processingPatternForState('error'), null)
+  expectEqual(processingPatternForState('idle'), null)
 
   const maps = {}
   for (const kind of ['flow', 'pulse', 'sweep']) {
@@ -279,8 +298,8 @@ test('processing stages map to distinct patterns that stay active', () => {
       const grid = r._grid(PROCESS_WIDTH)
       const sum = powerSum(grid)
       if (seconds === .55) maps[kind] = Array.from(grid.power)
-      expectTruthy(sum > 10, `${kind} must remain active at ${seconds}s`)
-      expectTruthy(Math.max(...grid.power) > .8, `${kind} must keep a bright accent at ${seconds}s`)
+      expectTruthy(sum > 10, kind + ' must remain active at ' + seconds + 's')
+      expectTruthy(Math.max(...grid.power) > .8, kind + ' must keep a bright accent at ' + seconds + 's')
     }
   }
 
@@ -295,7 +314,11 @@ test('processing stages map to distinct patterns that stay active', () => {
   advanceFor(s, .4, 'busy')
   expectTruthy(s.elapsed > .3)
   s.setProcessingPattern('pulse')
-  expectTruthy(s.elapsed < .05, 'a new processing stage restarts its entry')
+  expectTruthy(s.elapsed < .05, 'switching processing pattern restarts its entry')
+  s.setProcessingPattern(null)
+  s.setProcessingPattern('unknown')
+  expectEqual(s.processingPattern, 'pulse')
+  expectEqual(s.elapsed, 0)
 })
 
 test('completion exit dims uniformly while cancel dims and turns amber', () => {
@@ -306,15 +329,13 @@ test('completion exit dims uniformly while cancel dims and turns amber', () => {
   const r = new MatrixRenderer()
   r.paint(ctx(), PROCESS_WIDTH, MATRIX_HEIGHT, s)
   const grid = r._grid(PROCESS_WIDTH)
-
-  r.paint(ctx(), PROCESS_WIDTH, MATRIX_HEIGHT, s)
   const basePower = powerSum(grid)
 
   r.paint(ctx(), PROCESS_WIDTH, MATRIX_HEIGHT, s, 0, .55, { cancel: false })
   let center = 0
   let edge = 0
   for (let col = 0; col < grid.cols; col++) {
-    const distance = Math.abs(grid.xy[col * 11 * 2] - PROCESS_WIDTH / 2)
+    const distance = Math.abs(grid.colX[col] - PROCESS_WIDTH / 2)
     for (let row = 0; row < 11; row++) {
       const power = powerAt(grid, col, row)
       if (distance < 12) center += power
@@ -324,7 +345,7 @@ test('completion exit dims uniformly while cancel dims and turns amber', () => {
   expectTruthy(center > 0, 'completion exit must fade in place instead of clearing from the middle')
   expectTruthy(edge > 0)
   expectTruthy(powerSum(grid) < basePower, 'completion exit must dim')
-  expectTruthy(powerSum(grid) > basePower * .25, 'completion exit must keep the main-branch uniform fade')
+  expectTruthy(powerSum(grid) > basePower * .25, 'completion exit must keep the uniform fade')
 
   r.paint(ctx(), PROCESS_WIDTH, MATRIX_HEIGHT, s, 0, 1, { cancel: false })
   expectTruthy(powerSum(grid) < basePower)
@@ -333,7 +354,7 @@ test('completion exit dims uniformly while cancel dims and turns amber', () => {
   r.paint(cancelled, PROCESS_WIDTH, MATRIX_HEIGHT, s, 0, .5, { cancel: true })
   let cancelledCenter = 0
   for (let col = 0; col < grid.cols; col++) {
-    if (Math.abs(grid.xy[col * 11 * 2] - PROCESS_WIDTH / 2) >= 12) continue
+    if (Math.abs(grid.colX[col] - PROCESS_WIDTH / 2) >= 12) continue
     for (let row = 0; row < 11; row++) cancelledCenter += powerAt(grid, col, row)
   }
   expectTruthy(cancelledCenter > 0, 'cancel collapses in place instead of wiping')
@@ -379,7 +400,7 @@ test('simulation is frame-rate independent', () => {
   expectTruthy(Math.abs(a.cool - b.cool) < 1e-4)
 })
 
-test('a new recording clears cached phosphor from previous session', () => {
+test('a new recording clears cached phosphor from the previous voice input', () => {
   const s = signal()
   const r = new MatrixRenderer()
   const quiet = new MatrixSignal()
@@ -402,11 +423,99 @@ test('a new recording clears cached phosphor from previous session', () => {
     r.paint(drawing, width, MATRIX_HEIGHT, quiet)
     expectEqual(drawing.dots, expected.get(width))
   }
+
+  r.paint(ctx(), 161, MATRIX_HEIGHT, s)
+  expectTruthy(r.temporary !== null)
+  r.clear()
+  expectEqual(r.cache.size, 0)
+  expectEqual(r.temporary, null)
+  expectEqual(r._activeGrid, null)
 })
 
-test('compact surfaces preserve dot counts, spacing and centered grid bounds', () => {
+test('width transitions transplant phosphor from the active frame instead of a stale temporary grid', () => {
+  const s = new MatrixSignal()
+  const r = new MatrixRenderer()
+  record(s, .3)
+  r.paint(ctx(), 163, MATRIX_HEIGHT, s)
+  expectTruthy(maxHead(r.temporary) > .25, 'the entry beam must leave visible phosphor')
+
+  record(s, 5, .0006)
+  r.paint(ctx(), RECORD_WIDTH, MATRIX_HEIGHT, s)
+  const settled = r._grid(RECORD_WIDTH)
+  const baseline = maxHead(settled)
+
+  r.paint(ctx(), 161, MATRIX_HEIGHT, s)
+  expectEqual(r.temporary.width, 161)
+  expectTruthy(maxHead(r.temporary) <= baseline + .02, 'narrowing must not revive an old temporary frame')
+})
+
+test('private mode uses a distinct violet palette while cancel stays amber', () => {
   const s = signal()
+  const r = new MatrixRenderer()
+  const normal = ctx()
+  const privateDrawing = ctx()
+  r.paint(normal, RECORD_WIDTH, MATRIX_HEIGHT, s)
+  r.paint(privateDrawing, RECORD_WIDTH, MATRIX_HEIGHT, s, 0, 0, { private: true })
+
+  const tint = drawing => {
+    let red = 0
+    let green = 0
+    let blue = 0
+    for (const dot of drawing.dots) {
+      const alpha = dot.color[3]
+      if (alpha < .02) continue
+      red += dot.color[0] * alpha
+      green += dot.color[1] * alpha
+      blue += dot.color[2] * alpha
+    }
+    return { red: red / blue, green: green / blue }
+  }
+  const normalTint = tint(normal)
+  const privateTint = tint(privateDrawing)
+  expectTruthy(privateTint.red > normalTint.red + .08, 'private recording must shift toward violet')
+  expectTruthy(privateTint.green < normalTint.green - .02, 'private recording must not stay blue/cyan')
+
+  const cancelled = ctx()
+  r.paint(cancelled, RECORD_WIDTH, MATRIX_HEIGHT, s, 1, .5, { pointer: .5, cancel: true, private: true })
+  expectTruthy(amber(cancelled).length > 10, 'cancel must remain amber in private mode')
+})
+
+test('non-finite rms, zero/negative steps, and empty surfaces stay finite', () => {
+  const s = new MatrixSignal()
+  for (const value of [NaN, Infinity, -1]) s.pushRms(value)
+  for (const dt of [0, -1, NaN]) s.advance(dt, 'recording')
+  expectTruthy(Number.isFinite(s.time) && Number.isFinite(s.level) && Number.isFinite(s.pending))
+
+  s.pushRms(.02)
+  s.advance(.1, 'recording')
+  const r = new MatrixRenderer()
+  expectEqual(r.paint(ctx(), 0, MATRIX_HEIGHT, s), 0)
+  expectEqual(r.paint(ctx(), RECORD_WIDTH, 0, s), 0)
+  expectEqual(r.paintSurface(ctx(), 0, HUD_HEIGHT, s), 0)
+
+  const drawing = ctx()
+  expectTruthy(r.paint(drawing, RECORD_WIDTH, MATRIX_HEIGHT, s) > 0)
+  expectTruthy(drawing.dots.every(dot => Number.isFinite(dot.x) && Number.isFinite(dot.y) && Number.isFinite(dot.r) && dot.color.every(Number.isFinite)))
+  expectTruthy(Array.from(r._grid(RECORD_WIDTH).power).every(Number.isFinite))
+})
+
+test('compact surfaces preserve integer bounds, dot counts, spacing and centered grid geometry', () => {
+  expectEqual(Number.isInteger(HUD_RECORD_WIDTH), true)
+  expectEqual(Number.isInteger(HUD_PROCESS_WIDTH), true)
+  expectEqual(Number.isInteger(HUD_HEIGHT), true)
+  expectEqual(Number.isInteger(HUD_EXIT_WIDTH), true)
   const scale = HUD_HEIGHT / MATRIX_HEIGHT
+  expectEqual(Math.round(HUD_RECORD_WIDTH / scale), RECORD_WIDTH)
+  expectEqual(Math.round(HUD_PROCESS_WIDTH / scale), PROCESS_WIDTH)
+  expectEqual(Math.round(HUD_EXIT_WIDTH / scale), 46)
+
+  const s = signal()
+  const oneX = ctx()
+  const twoX = ctx()
+  expectEqual(
+    new MatrixRenderer().paintSurface(oneX, HUD_RECORD_WIDTH, HUD_HEIGHT, s, 1),
+    new MatrixRenderer().paintSurface(twoX, HUD_RECORD_WIDTH * 2, HUD_HEIGHT * 2, s, 1)
+  )
 
   for (const [width, designWidth] of [[HUD_RECORD_WIDTH, RECORD_WIDTH], [HUD_PROCESS_WIDTH, PROCESS_WIDTH]]) {
     const r = new MatrixRenderer()
@@ -440,24 +549,6 @@ test('compact transition widths keep the dot field centered and inside the surfa
   }
 })
 
-test('same dot count at 1x and 2x surfaces; exit dims dots and cache clears', () => {
-  const s = signal()
-  const r = new MatrixRenderer()
-  const a = ctx()
-  const b = ctx()
-  const c = ctx()
-
-  expectEqual(r.paintSurface(a, HUD_RECORD_WIDTH, HUD_HEIGHT, s),
-    r.paintSurface(b, HUD_RECORD_WIDTH * 2, HUD_HEIGHT * 2, s))
-  r.paint(c, RECORD_WIDTH, MATRIX_HEIGHT, s, 0, 1)
-
-  expectTruthy(light(c) < light(a))
-
-  r.clear()
-  expectEqual(r.cache.size, 0)
-  expectEqual(r.temporary, null)
-})
-
 test('pointer cancel intent requires movement and reset clears voice state', () => {
   const m = new MatrixHoverIntent()
   m.reset(100, 200)
@@ -471,15 +562,26 @@ test('pointer cancel intent requires movement and reset clears voice state', () 
   m.move(105, 200)
   expectEqual(m.active, false)
 
+  m.reset()
+  m.move(10, 10)
+  expectEqual(m.active, false)
+
+  const initialPhases = Array.from(new MatrixSignal().traces[0].phases)
   const s = signal()
   expectTruthy(s.time > 0)
   expectTruthy(s.traces[0].history.some(value => value > 0))
+  s.setProcessingPattern('pulse')
+  s.advance(.1, 'busy')
+  expectTruthy(s.elapsed > 0)
   s.reset()
   expectEqual(s.time, 0)
   expectEqual(s.elapsed, 0)
   expectEqual(s.level, 0)
   expectEqual(s.live, 0)
   expectEqual(s.cool, 0)
+  expectEqual(s.stage, 'recording')
+  expectEqual(s.processingPattern, 'flow')
+  expectEqual(Array.from(s.traces[0].phases), initialPhases)
   expectTruthy(s.traces[0].history.every(value => value === 0))
 })
 

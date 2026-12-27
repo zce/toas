@@ -21,7 +21,7 @@ const BOTTOM_MARGIN = 112
 const ENTER_MS = 370
 const COMPLETE_MS = 400
 const CANCEL_MS = 230
-const ERROR_EXIT_MS = 180
+const QUICK_EXIT_MS = 180
 const GLOW_OPACITY = 255
 
 export class MatrixOverlayView {
@@ -42,6 +42,7 @@ export class MatrixOverlayView {
     this._monitorIndex = null
     this._compositingHeld = false
     this._hiding = false
+    this._privateMode = false
     this._destroyed = false
 
     this._glow = new St.Widget({
@@ -110,8 +111,8 @@ export class MatrixOverlayView {
       if (wasHovering) this._syncInteraction()
       return Clutter.EVENT_PROPAGATE
     })
-    this._overlay.connect('button-press-event', () => {
-      if (!this._hiding && this._isMatrixMode()) {
+    this._overlay.connect('button-press-event', (_actor, event) => {
+      if (!this._hiding && this._isMatrixMode() && event.get_button() === Clutter.BUTTON_PRIMARY) {
         this._pressTarget = 1
         this._syncInteraction()
       }
@@ -138,6 +139,23 @@ export class MatrixOverlayView {
     return this._mode === 'recording' || this._mode === 'busy'
   }
 
+  _syncPrivateSurface() {
+    const active = this._privateMode && this._isMatrixMode()
+    for (const actor of [this._glow, this._overlay]) {
+      if (!actor) continue
+      actor.remove_style_class_name('toas-matrix-private')
+      if (active) actor.add_style_class_name('toas-matrix-private')
+    }
+  }
+
+  setPrivate(enabled) {
+    const next = Boolean(enabled)
+    if (this._privateMode === next) return
+    this._privateMode = next
+    this._syncPrivateSurface()
+    this._matrix.queue_repaint()
+  }
+
   render(state, message = '') {
     if (state === 'error') {
       this._error.text = String(message || 'Voice input failed').trim()
@@ -149,8 +167,9 @@ export class MatrixOverlayView {
   _syncInteraction() {
     if (St.Settings.get().enable_animations) return
     const targetHover = !this._hiding && this._hoverIntent.active ? 1 : 0
+    const targetPress = !this._hiding && this._pressTarget ? 1 : 0
     this._hover = targetHover
-    this._press = this._pressTarget
+    this._press = targetPress
     this._matrix.queue_repaint()
   }
 
@@ -165,15 +184,19 @@ export class MatrixOverlayView {
     this._overlay.reactive = matrixVisible
     this._overlay.can_focus = matrixVisible
 
+    this._syncPrivateSurface()
     if (matrixVisible) {
-      const targetWidth = mode === 'recording' ? HUD_RECORD_WIDTH : HUD_PROCESS_WIDTH
-      this._matrix.remove_all_transitions()
-      if (previousMode === 'recording' && mode === 'busy' && animated) {
-        this._matrix.ease({ width: targetWidth, duration: 260, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE })
-      } else {
-        this._matrix.width = targetWidth
+      if (mode !== previousMode || this._hiding) {
+        const targetWidth = mode === 'recording' ? HUD_RECORD_WIDTH : HUD_PROCESS_WIDTH
+        this._matrix.remove_all_transitions()
+        if (previousMode === 'recording' && mode === 'busy' && animated) {
+          this._matrix.ease({ width: targetWidth, duration: 260, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE })
+        } else {
+          this._matrix.width = targetWidth
+        }
       }
     } else {
+      this._matrix.remove_all_transitions()
       this._fadeGlowOut(180)
       this._stopAnimation()
     }
@@ -269,7 +292,7 @@ export class MatrixOverlayView {
       return
     }
 
-    this._exitDuration = this._cancelRequested ? CANCEL_MS : this._mode === 'busy' ? COMPLETE_MS : ERROR_EXIT_MS
+    this._exitDuration = this._cancelRequested ? CANCEL_MS : this._mode === 'busy' ? COMPLETE_MS : QUICK_EXIT_MS
     this._exitStarted = GLib.get_monotonic_time()
     this._fadeGlowOut(this._exitDuration)
 
@@ -286,11 +309,14 @@ export class MatrixOverlayView {
 
   _finishHide() {
     this._stopAnimation()
+    this._signal.reset()
+    this._renderer.reset()
     this._glow.remove_all_transitions()
     this._glow.opacity = 0
     this._glow.hide()
     this._overlay.hide()
     this._mode = 'hidden'
+    this._syncPrivateSurface()
     this._hover = 0
     this._pointer = 0.5
     this._press = 0
@@ -328,7 +354,8 @@ export class MatrixOverlayView {
       }
       const animated = St.Settings.get().enable_animations
       const now = GLib.get_monotonic_time()
-      const dt = Math.min(0.1, (now - previous) / 1000000)
+      if (!animated && now - previous < 120000) return GLib.SOURCE_CONTINUE
+      const dt = Math.min(animated ? 0.1 : 0.16, (now - previous) / 1000000)
       previous = now
       this._signal.advance(dt, this._mode, !animated)
       if (this._hiding) {
@@ -363,7 +390,8 @@ export class MatrixOverlayView {
       this._renderer.paintSurface(cr, w, h, this._signal, this._hover, this._exitProgress, {
         pointer: this._pointer,
         press: this._press,
-        cancel: this._cancelRequested
+        cancel: this._cancelRequested,
+        private: this._privateMode
       })
     } finally {
       cr.$dispose()
