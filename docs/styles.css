@@ -509,7 +509,6 @@ h3 {
   line-height: 1.6;
 }
 
-.hero-product .demo-caption strong { color: #c3dad3; font-weight: 600; }
 
 @keyframes demoCaret { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
 
@@ -566,6 +565,10 @@ kbd {
   grid-template-columns: repeat(3, 1fr);
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
+}
+
+.steps.hosts-grid {
+  grid-template-columns: repeat(2, 1fr);
 }
 
 .steps article {
@@ -692,6 +695,18 @@ kbd {
   color: var(--light-muted);
   font-size: 13px;
   text-align: right;
+}
+
+.preferences {
+  display: grid;
+  gap: 14px;
+}
+
+.preferences-caption {
+  margin: 0;
+  color: var(--light-muted);
+  font-size: 12px;
+  text-align: center;
 }
 
 .preferences-card {
@@ -923,6 +938,11 @@ kbd {
   color: var(--muted);
 }
 
+.install-commands {
+  display: grid;
+  gap: 16px;
+}
+
 .command-card {
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.13);
@@ -987,6 +1007,16 @@ pre code {
 
 .command-card p code {
   color: var(--text);
+}
+
+.command-card p {
+  overflow-wrap: anywhere;
+}
+
+.command-remove {
+  display: block;
+  margin-top: 6px;
+  color: #91a4a5;
 }
 
 footer {
@@ -1111,7 +1141,8 @@ footer {
     gap: 36px;
   }
 
-  .steps {
+  .steps,
+  .steps.hosts-grid {
     grid-template-columns: 1fr;
   }
 

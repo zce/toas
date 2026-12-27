@@ -1,0 +1,11 @@
+{
+  "name": "@toas/opencode-plugin",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Standalone Toas voice input plugin for OpenCode desktop",
+  "scripts": {
+    "build": "bun build src/init.js --outfile init.js --format=cjs --target=browser --external @opencode/plugin --external @opencode/ui",
+    "test": "bun test",
+    "check": "bun run build && bun test"
+  }
+}

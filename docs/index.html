@@ -4,12 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0d151b" />
-    <meta name="description" content="Push-to-talk voice input for GNOME. Hold a shortcut, speak, release, and keep moving." />
+    <meta name="description" content="Push-to-talk voice input for GNOME and OpenCode. Speak naturally, get clean text without leaving your flow." />
     <link rel="canonical" href="https://toas.cc/" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://toas.cc/" />
     <meta property="og:title" content="toas — Talk Once, Act Smart" />
-    <meta property="og:description" content="Push-to-talk voice input for GNOME. Hold a shortcut, speak, release, and keep moving." />
+    <meta property="og:description" content="Push-to-talk voice input for GNOME and OpenCode. Speak naturally, get clean text without leaving your flow." />
     <meta property="og:site_name" content="toas" />
     <meta name="twitter:card" content="summary" />
     <title>toas — Talk Once, Act Smart</title>
@@ -33,6 +33,7 @@
         </a>
         <nav aria-label="Main navigation">
           <a href="#how">How it works</a>
+          <a href="#hosts">Hosts</a>
           <a href="#setup">Setup</a>
           <a href="#recipes">Recipes</a>
           <a href="#privacy">Privacy</a>
@@ -47,17 +48,17 @@
         <div class="hero-glow" aria-hidden="true"></div>
         <div class="shell hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow"><span></span> Voice input for GNOME</p>
+            <p class="eyebrow"><span></span> Voice input for GNOME &amp; OpenCode</p>
             <h1>Talk once.<br /><em>Keep moving.</em></h1>
-            <p class="lede">Speak naturally. Get clean text without leaving your flow.</p>
+            <p class="lede">Speak naturally. Get clean text without leaving your flow — in any GNOME app or the OpenCode composer.</p>
             <div class="hero-actions">
               <a class="button primary" href="#install">Install toas</a>
               <a class="button secondary" href="#how">How it works ↓</a>
             </div>
-            <div class="compat" aria-label="Compatibility"><span>Fedora</span><span>GNOME 49 / 50</span><span>Wayland</span><span>PipeWire</span></div>
+            <div class="compat" aria-label="Compatibility"><span>GNOME 49 / 50 / 51</span><span>Fedora · Wayland · PipeWire</span><span>OpenCode Desktop</span><span>Shared Core</span></div>
           </div>
 
-          <div class="hero-product" id="demo" aria-label="Interactive preview of the experimental Matrix HUD">
+          <div class="hero-product" id="demo" aria-label="Interactive preview of the toas voice overlay">
           <div class="demo-frame" data-interactive-demo data-phase="entering">
             <div class="demo-desktop">
               <div class="demo-desktop-panel" aria-hidden="true">
@@ -87,7 +88,6 @@
               </button>
             </div>
           </div>
-          <p class="demo-caption">Experimental HUD preview · The standard HUD remains the default. Enable <strong>Experimental UI</strong> in Preferences.</p>
           <noscript><p class="demo-caption">Enable JavaScript to view the interactive preview.</p></noscript>
           </div>
         </div>
@@ -98,26 +98,26 @@
           <div class="section-heading split">
             <div>
               <p class="kicker">How it works</p>
-              <h2>Hold. Speak. Release.</h2>
+              <h2>Speak. Release. Insert.</h2>
             </div>
-            <p>Toas stays out of the way until you use your shortcut. No separate app or local AI model to run.</p>
+            <p>One shared processing core powers both hosts. No separate app or local AI model to run.</p>
           </div>
 
           <div class="steps">
             <article>
               <span class="number">01</span>
               <h3>Record</h3>
-              <p>Hold <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> and speak. Release the modifiers when you are done.</p>
+              <p>In GNOME, hold <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> while speaking. In OpenCode, click the composer mic or run <strong>Toggle dictation</strong>. Stop when you are done.</p>
             </article>
             <article>
               <span class="number">02</span>
               <h3>Process</h3>
-              <p>Your completed recording goes to the transcription provider you chose. Refine can optionally clean up the result.</p>
+              <p>Your completed recording goes to the transcription provider you chose. Refine can optionally clean up the result through an OpenAI-compatible endpoint.</p>
             </article>
             <article>
               <span class="number">03</span>
               <h3>Insert</h3>
-              <p>The result returns to the focused app. If the target changes while processing, the text stays safely on your clipboard.</p>
+              <p>GNOME inserts into the focused app; OpenCode inserts at the composer caret or selection. If the target changes while processing, the text stays safely on your clipboard.</p>
             </article>
           </div>
 
@@ -127,13 +127,38 @@
         </div>
       </section>
 
+      <section class="section" id="hosts">
+        <div class="shell">
+          <div class="section-heading split">
+            <div>
+              <p class="kicker">Hosts</p>
+              <h2>One core.<br />Two places to speak.</h2>
+            </div>
+            <p>Both hosts share the same providers, Context, Refine semantics, and failure handling. Choose the integration that matches where you work.</p>
+          </div>
+
+          <div class="steps hosts-grid">
+            <article>
+              <span class="number">GNOME</span>
+              <h3>GNOME extension</h3>
+              <p>Push-to-talk in any app with the top-bar indicator, on-screen voice overlay, local History, Private mode, and connection tests. Built for Fedora, GNOME Shell 49 / 50 / 51, and Wayland with PipeWire.</p>
+            </article>
+            <article>
+              <span class="number">OpenCode</span>
+              <h3>OpenCode plugin</h3>
+              <p>Voice input directly in the OpenCode composer with a microphone slot, palette commands, OS keychain storage for API keys, and connection tests. Standalone: no GNOME Shell, D-Bus, or process capability required.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
       <section class="section setup" id="setup">
         <div class="shell setup-layout">
           <div class="setup-copy">
             <p class="kicker">Your setup</p>
             <h2>Choose your providers.</h2>
             <p class="body-copy">
-              Choose a transcription provider, add its API key, and optionally configure Refine and Context in Preferences.
+              Choose a transcription provider, add its API key, and optionally configure Refine and Context in GNOME Preferences or Settings &gt; Toas in OpenCode.
             </p>
 
             <div class="provider-summary">
@@ -144,51 +169,56 @@
               </div>
               <div>
                 <small>Optional Refine</small>
-                <strong>MiMo</strong>
-                <span>OpenAI · OpenAI-compatible</span>
+                <strong>OpenAI-compatible</strong>
+                <span>Any Chat Completions endpoint</span>
               </div>
             </div>
           </div>
 
-          <div class="preferences-card" role="img" aria-label="Illustration of the current toas preferences">
-            <div class="preferences-titlebar">
-              <span class="window-mark"><i></i><i></i><i></i></span>
-              <strong>toas Preferences</strong>
-              <span></span>
-            </div>
-            <div class="preferences-content">
-              <div class="pref-group">
-                <div class="pref-heading"><strong>Voice Input</strong><small>Hold the shortcut to record, then release to process.</small></div>
-                <div class="pref-row">
-                  <span>Shortcut</span><b class="keys"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Space</kbd></b>
-                </div>
-                <div class="pref-row">
-                  <span>Insert automatically</span><i class="toggle"><b></b></i>
-                </div>
+          <div class="preferences">
+            <div class="preferences-card" role="img" aria-label="Illustration of the toas processing settings">
+              <div class="preferences-titlebar">
+                <span class="window-mark"><i></i><i></i><i></i></span>
+                <strong>toas Preferences</strong>
+                <span></span>
               </div>
+              <div class="preferences-content">
+                <div class="pref-group">
+                  <div class="pref-heading"><strong>Transcription</strong><small>Choose a provider, add its API key, and pick a model.</small></div>
+                  <div class="pref-row">
+                    <span>Provider</span><b>Qwen <i class="chevron">⌄</i></b>
+                  </div>
+                  <div class="pref-row">
+                    <span>API key</span><b>Configured</b>
+                  </div>
+                  <div class="pref-row">
+                    <span>Model</span><b>qwen-audio-3.1-asr-flash</b>
+                  </div>
+                  <div class="pref-row">
+                    <span>Connection</span><b class="status"><i></i> Ready</b>
+                  </div>
+                </div>
 
-              <div class="pref-group">
-                <div class="pref-heading"><strong>Processing</strong><small>Audio is sent to the selected provider after recording.</small></div>
-                <div class="pref-row">
-                  <span>Transcription provider</span><b>Qwen <i class="chevron">⌄</i></b>
+                <div class="pref-group context-group">
+                  <div class="pref-heading"><strong>Context</strong><small>Reference text used by Transcription and Refine.</small></div>
+                  <div class="context-box">GNOME, Wayland, GJS, OpenCode, GitHub…</div>
                 </div>
-                <div class="pref-row">
-                  <span>Model</span><b>fun-asr-flash-2026-06-15 <i class="chevron">⌄</i></b>
-                </div>
-                <div class="pref-row">
-                  <span>Test connection</span><b class="status"><i></i> Ready</b>
-                </div>
-                <div class="pref-row refine-row">
-                  <span><b>Refine</b><small>Improve the transcript with additional instructions.</small></span
-                  ><i class="toggle"><b></b></i>
-                </div>
-              </div>
 
-              <div class="pref-group context-group">
-                <div class="pref-heading"><strong>Context</strong><small>Names, terms, and background sent to providers that support context.</small></div>
-                <div class="context-box">GNOME, Wayland, GJS, OpenCode, GitHub…</div>
+                <div class="pref-group">
+                  <div class="pref-heading"><strong>Refine</strong><small>Optional OpenAI-compatible pass after transcription.</small></div>
+                  <div class="pref-row">
+                    <span>Base URL</span><b>api.openai.com/v1</b>
+                  </div>
+                  <div class="pref-row">
+                    <span>Reasoning</span><b>Provider default <i class="chevron">⌄</i></b>
+                  </div>
+                  <div class="pref-row">
+                    <span>If refine fails</span><b>Use transcription <i class="chevron">⌄</i></b>
+                  </div>
+                </div>
               </div>
             </div>
+            <p class="preferences-caption">GNOME Preferences shown. OpenCode plugin Settings follow the same Transcription → Context → Refine → Recording flow, with API keys in the OS keychain.</p>
           </div>
         </div>
       </section>
@@ -200,7 +230,7 @@
               <p class="kicker">Recipes</p>
               <h2>Teach it your words. Shape the result.</h2>
             </div>
-            <p>Context supplies names and terms. Refine instructions shape cleanup, tone, and formatting. Choose a recipe and adapt it.</p>
+            <p>Context supplies names and terms. Refine instructions shape cleanup, tone, and formatting. The same semantics work in GNOME Preferences and OpenCode Settings.</p>
           </div>
 
           <div class="steps">
@@ -236,7 +266,7 @@
               <h2>Small local layer.<br />Clear cloud boundary.</h2>
             </div>
             <p>
-              Audio is recorded locally until you stop. Once uploaded, your chosen providers' privacy policies apply.
+              Audio is recorded locally until you stop. Once uploaded, your chosen providers' privacy policies apply. Local retention follows the host.
             </p>
           </div>
 
@@ -253,8 +283,8 @@
             </article>
             <article>
               <span>03</span>
-              <h3>Local history, your control</h3>
-              <p>History and retained recordings stay local. Private mode disables retention for new voice inputs until you turn it off.</p>
+              <h3>Local data follows the host</h3>
+              <p>The GNOME extension keeps local History and optional retained recordings, with Private mode to pause new retention. The OpenCode plugin keeps settings in its Store and API keys in the OS keychain, without a local history or recording archive.</p>
             </article>
           </div>
         </div>
@@ -265,14 +295,23 @@
           <div>
             <p class="kicker">Install</p>
             <h2>Install and start speaking.</h2>
-            <p>Install the extension, open Preferences, choose a transcription provider, and add its API key.</p>
+            <p>Choose your host, install it, then configure a transcription provider and API key. Both share the same Core, providers, Context, and Refine settings.</p>
           </div>
-          <div class="command-card">
-            <div class="command-label">
-              <span><i></i> shell / command</span><span>Fedora + GNOME 49 / 50</span>
+          <div class="install-commands">
+            <div class="command-card">
+              <div class="command-label">
+                <span><i></i> Install GNOME extension</span><span>Fedora · GNOME 49 / 50 / 51</span>
+              </div>
+              <pre><code>curl -fsSL https://toas.cc/gnome-extension/install.sh | bash</code></pre>
+              <p>Requires <code>curl</code>, <code>tar</code>, Wayland, PipeWire, and <code>pw-record</code>. Open Preferences after install.<span class="command-remove">Uninstall: <code>curl -fsSL https://toas.cc/gnome-extension/uninstall.sh | bash</code></span></p>
             </div>
-            <pre><code>curl -fsSL https://toas.cc/install.sh | bash</code></pre>
-            <p>Requires <code>curl</code>, <code>tar</code>, Wayland, PipeWire, and <code>pw-record</code>.</p>
+            <div class="command-card">
+              <div class="command-label">
+                <span><i></i> Install OpenCode plugin</span><span>OpenCode Desktop · contract 1.22+</span>
+              </div>
+              <pre><code>curl -fsSL https://toas.cc/opencode-plugin/install.sh | bash</code></pre>
+              <p>Installs into <code>~/.config/opencode/plugins/toas</code> (or <code>$OPENCODE_CONFIG_DIR</code>). Restart OpenCode, enable Toas, then open Settings &gt; Toas.<span class="command-remove">Uninstall: <code>curl -fsSL https://toas.cc/opencode-plugin/uninstall.sh | bash</code></span></p>
+            </div>
           </div>
         </div>
       </section>
@@ -288,6 +327,4 @@
       </div>
     </footer>
   </body>
-
-
 </html>

@@ -1,0 +1,20 @@
+id = "toas"
+name = "Toas"
+version = "0.2.0"
+contract = "1.22"
+description = "Voice input into the composer with direct transcription and optional Refine"
+entry = "init.js"
+license = "MIT"
+capabilities = ["microphone", "network", "secrets"]
+
+[[stores]]
+name = "processing-config"
+
+[[stores]]
+name = "context"
+
+[[stores]]
+name = "audio-quality"
+
+[[stores]]
+name = "minimum-recording-duration"

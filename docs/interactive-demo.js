@@ -1,5 +1,5 @@
-// A self-contained, microphone-free preview of Toas' experimental Matrix HUD.
-// HUD sizing and signal geometry mirror ui/matrix-hud.js on this feature branch.
+// A self-contained, microphone-free preview of the Toas voice overlay.
+// Overlay sizing and signal geometry mirror packages/gnome-extension/ui/matrix-hud.js.
 (() => {
   const root = document.querySelector('[data-interactive-demo]')
   if (!root) return
@@ -32,8 +32,8 @@
   const phases = ['entering', 'recording', 'processing', 'exiting', 'inserting', 'complete']
   const durations = { entering: .37, recording: 2.6, processing: 1.2, exiting: .40, inserting: 2.4, complete: 5.6, cancelled: .23 }
   const samples = [
-    'Toas is push-to-talk voice input for GNOME.\n\n' +
-    'Hold a shortcut, speak, and release. Your words appear in the app you’re using — a reply, a note, or the start of something new.',
+    'Toas is push-to-talk voice input for GNOME and OpenCode.\n\n' +
+    'Hold a shortcut or click the composer mic, speak, and release. Your words appear where you are working — a reply, a note, or the start of something new.',
     'Hi Alex, I’ll be about ten minutes late.\n\n' +
     'Please start without me. I’ll catch up when I arrive. 不用等我，待会儿见！',
     'A thought for the weekend: take the early train to the coast and leave the afternoon open.\n\n' +
