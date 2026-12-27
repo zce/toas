@@ -99,5 +99,7 @@
   "settings.issues.endpointInvalid": "{{provider}} endpoint must use https.",
   "settings.issues.invalid": "{{provider}} {{field}} is invalid.",
   "settings.issues.incomplete": "Complete the required {{provider}} fields.",
-  "settings.issues.check": "Check the {{provider}} settings."
+  "settings.issues.check": "Check the {{provider}} settings.",
+  "toast.refineFallback.title": "Refine failed",
+  "toast.refineFallback.description": "Used the original transcription."
 }

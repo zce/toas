@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { providers } from "../../core/providers/registry.js";
 import { normalizeProcessingConfig } from "../src/config.js";
 import { CONNECTION_TEST_TIMEOUT_MS, testConnection } from "../src/connection.js";
-import { jsonBytes } from "./helpers.js";
+import { AttemptSignal } from "../src/signal.js";
+import { deferred, jsonBytes } from "./helpers.js";
 
 function createTransport(responder) {
   const calls = [];
@@ -155,5 +156,74 @@ describe("connection test", () => {
       })
     ).rejects.toMatchObject({ category: "configuration" });
     expect(transport.calls.length).toBe(0);
+  });
+
+  test("normalizes raw config and does not treat empty refine output as success", async () => {
+    const primaryTransport = createTransport(() => jsonResponse({ output: { text: "ok" } }));
+    await testConnection({
+      config: {},
+      providers,
+      secrets: { "providers/qwen/key": "sk-test" },
+      transport: primaryTransport,
+      role: "primary",
+    });
+    expect(primaryTransport.calls.length).toBe(1);
+
+    const refineTransport = createTransport(() =>
+      jsonResponse({ choices: [{ message: { content: "" } }] })
+    );
+    await expect(
+      testConnection({
+        config: {
+          refine: {
+            enabled: true,
+            baseUrl: "https://refine.test/v1",
+            model: "custom-model",
+          },
+        },
+        providers,
+        secrets: { "providers/openai-compatible/key": "sk-refine" },
+        transport: refineTransport,
+        role: "refine",
+      })
+    ).rejects.toMatchObject({ category: "no-text" });
+    expect(refineTransport.calls.length).toBe(1);
+  });
+
+  test("forwards cancellation to the in-flight transport request", async () => {
+    const started = deferred();
+    let observedSignal = null;
+    const transport = {
+      async send(request, signal) {
+        observedSignal = signal;
+        started.resolve();
+        return await new Promise((_, reject) => {
+          signal.addEventListener("abort", () => {
+            const error = new Error("Request was cancelled");
+            error.category = "cancelled";
+            reject(error);
+          });
+        });
+      },
+    };
+    const signal = new AttemptSignal();
+    const pending = testConnection({
+      config: {
+        refine: {
+          enabled: true,
+          baseUrl: "https://refine.test/v1",
+          model: "custom-model",
+        },
+      },
+      providers,
+      secrets: { "providers/openai-compatible/key": "sk-refine" },
+      transport,
+      role: "refine",
+      signal,
+    });
+    await started.promise;
+    signal.abort();
+    await expect(pending).rejects.toMatchObject({ category: "cancelled" });
+    expect(observedSignal.aborted).toBe(true);
   });
 });

@@ -11,6 +11,7 @@ import {
   inspectProcessing,
   normalizeProcessingConfig,
   providerIdsFor,
+  refineProviderIdFor,
   selectTranscriptionProvider,
   toCoreConfig,
 } from "./config.js";
@@ -24,6 +25,7 @@ import {
   transcriptionSelectionDisplay,
 } from "./settings-model.js";
 import { createSettingsView } from "./settings-view.js";
+import { AttemptSignal } from "./signal.js";
 
 const SECRET_DEBOUNCE_MS = 450;
 
@@ -41,16 +43,17 @@ export function createSettingsPage({
   onError = null,
 }) {
   const { configStore, contextStore, audioQualityStore, minDurationStore } = stores;
-  const view = createSettingsView({ ui, i18n, menu, providers, secretStore });
+  const view = createSettingsView({ ui, i18n, menu, providers });
   const audioProviderIds = providerIdsFor(providers, "audio");
+  const refineProviderId = refineProviderIdFor(providers);
 
   let disposed = false;
   let syncing = false;
   let secretErrorShown = false;
 
   const connection = {
-    primary: { status: "idle", error: null, seq: 0 },
-    refine: { status: "idle", error: null, seq: 0 },
+    primary: { status: "idle", error: null, seq: 0, signal: null },
+    refine: { status: "idle", error: null, seq: 0, signal: null },
   };
   const secretEntries = new Map();
   const secretChains = new Map();
@@ -65,10 +68,12 @@ export function createSettingsPage({
       editor: ctx.CreateEditor(secretStore.value(secret.providerId, secret.fieldKey)),
       timer: null,
       pending: undefined,
+      touched: false,
     });
   }
 
   const initialConfig = normalizeProcessingConfig(configStore.Get(), providers);
+  let lastConfigKey = configKey(initialConfig);
   for (const providerId of audioProviderIds) {
     const provider = providers.get(providerId);
     if (!provider) {
@@ -163,6 +168,9 @@ export function createSettingsPage({
     editor.FocusChanged.Connect((focused) => {
       if (!focused) {
         flushSecretSave(entry);
+        if (!entry.touched) {
+          setEditorText(editor, secretStore.value(entry.providerId, entry.field.key));
+        }
       }
     });
     editor.Submitted.Connect(() => flushSecretSave(entry));
@@ -208,7 +216,11 @@ export function createSettingsPage({
   minDurationEditor.Submitted.Connect(() => commitMinDuration());
 
   configStore.Changed.Connect(() => {
-    resetConnections();
+    const key = configKey(currentConfig());
+    if (key !== lastConfigKey) {
+      lastConfigKey = key;
+      resetConnections();
+    }
     syncEditors();
     changed.Fire();
   });
@@ -231,13 +243,23 @@ export function createSettingsPage({
     return normalizeProcessingConfig(configStore.Get(), providers);
   }
 
-  function updateConfig(mutator) {
+  function updateConfig(mutator, role = null) {
     if (disposed) {
       return;
     }
     const config = currentConfig();
     mutator(config);
-    configStore.Set(normalizeProcessingConfig(config, providers));
+    const next = normalizeProcessingConfig(config, providers);
+    const nextKey = configKey(next);
+    if (nextKey !== lastConfigKey) {
+      lastConfigKey = nextKey;
+      if (role) {
+        resetConnection(role);
+      } else {
+        resetConnections();
+      }
+    }
+    configStore.Set(next);
   }
 
   function setEditorText(editor, text) {
@@ -283,7 +305,12 @@ export function createSettingsPage({
       return;
     }
     for (const entry of secretEntries.values()) {
-      if (entry.editor.Focused() || entry.timer != null || entry.pending !== undefined) {
+      if (
+        entry.touched ||
+        entry.editor.Focused() ||
+        entry.timer != null ||
+        entry.pending !== undefined
+      ) {
         continue;
       }
       setEditorText(entry.editor, secretStore.value(entry.providerId, entry.field.key));
@@ -292,8 +319,12 @@ export function createSettingsPage({
   }
 
   function queueSecretSave(entry, value) {
+    entry.touched = true;
     entry.pending = String(value ?? "");
-    resetConnections();
+    const role = entry.providerId === refineProviderId ? "refine" : "primary";
+    if (resetConnection(role)) {
+      changed.Fire();
+    }
     if (entry.timer != null) {
       clearTimeout(entry.timer);
     }
@@ -344,9 +375,19 @@ export function createSettingsPage({
 
   function resetConnection(role) {
     const state = connection[role];
+    const wasActive = state.status !== "idle" || state.error !== null || state.signal !== null;
     state.seq += 1;
+    if (state.signal) {
+      try {
+        state.signal.abort();
+      } catch {
+        // Cancellation is best-effort; stale results are still ignored by seq.
+      }
+      state.signal = null;
+    }
     state.status = "idle";
     state.error = null;
+    return wasActive;
   }
 
   function resetConnections() {
@@ -360,13 +401,18 @@ export function createSettingsPage({
       return;
     }
     const seq = ++state.seq;
+    const signal = new AttemptSignal();
+    state.signal = signal;
     state.status = "running";
     state.error = null;
     changed.Fire();
 
     (async () => {
+      if (!secretStore.isLoaded?.()) {
+        await secretStore.ensureLoaded();
+      }
       await flushPendingSecretSaves();
-      if (disposed || state.seq !== seq) {
+      if (disposed || state.seq !== seq || signal.aborted) {
         return;
       }
       try {
@@ -376,32 +422,51 @@ export function createSettingsPage({
           secrets: secretStore.snapshot(),
           transport,
           role,
+          signal,
         });
-        if (disposed || state.seq !== seq) {
+        if (disposed || state.seq !== seq || signal.aborted) {
           return;
         }
         state.status = "ok";
         state.error = null;
+        state.signal = null;
       } catch (error) {
         if (disposed || state.seq !== seq) {
           return;
         }
-        state.status = "error";
-        state.error = error;
+        state.signal = null;
+        if (signal.aborted || error?.category === "cancelled") {
+          state.status = "idle";
+          state.error = null;
+        } else {
+          state.status = "error";
+          state.error = error;
+        }
       }
       changed.Fire();
-    })().catch((error) => onError?.(error));
+    })().catch((error) => {
+      if (!disposed && state.seq === seq) {
+        state.status = "idle";
+        state.error = null;
+        state.signal = null;
+        changed.Fire();
+      }
+      onError?.(error);
+    });
   }
 
   function switchTranscriptionProvider(providerId) {
     if (!providerId) {
       return;
     }
-    updateConfig((config) => {
-      if (config.transcription.provider !== providerId) {
-        selectTranscriptionProvider(config, providerId, providers);
-      }
-    });
+    updateConfig(
+      (config) => {
+        if (config.transcription.provider !== providerId) {
+          selectTranscriptionProvider(config, providerId, providers);
+        }
+      },
+      "primary"
+    );
   }
 
   // The page holds live Editor fields. Whole-page view.Memo reuse prevents the
@@ -418,6 +483,7 @@ export function createSettingsPage({
       inspection,
       connection,
       audioQuality: resolveAudioQuality(audioQualityStore.Get()),
+      secretConfigured: (providerId, fieldKey) => secretStore.has(providerId, fieldKey),
       editors: {
         transcription: (providerId, fieldKey) =>
           transcriptionEntryByKey.get(keyOf(providerId, fieldKey)).editor,
@@ -429,12 +495,16 @@ export function createSettingsPage({
       actions: {
         switchProvider: switchTranscriptionProvider,
         updateTranscription: (providerId, fieldKey, value) => {
-          updateConfig((config) => {
-            const values = (config.transcription.providers[providerId] ??= {});
-            values[fieldKey] = value;
-          });
+          updateConfig(
+            (config) => {
+              const values = (config.transcription.providers[providerId] ??= {});
+              values[fieldKey] = value;
+            },
+            "primary"
+          );
         },
-        updateRefine: (patch) => updateConfig((config) => Object.assign(config.refine, patch)),
+        updateRefine: (patch) =>
+          updateConfig((config) => Object.assign(config.refine, patch), "refine"),
         setAudioQuality: (value) => audioQualityStore.Set(resolveAudioQuality(value)),
         testConnection: runConnectionTest,
       },
@@ -472,4 +542,8 @@ export function createSettingsPage({
 
 function keyOf(providerId, fieldKey) {
   return providerId + ":" + fieldKey;
+}
+
+function configKey(config) {
+  return JSON.stringify({ transcription: config.transcription, refine: config.refine });
 }

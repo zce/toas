@@ -109,5 +109,5 @@ bun test
 Check plugin loading without touching the installed plugin:
 
 ```sh
-opencode --plugin-dir packages/opencode-plugin --plugin-index
+opencode-desktop --plugin-dir packages/opencode-plugin --plugin-index
 ```

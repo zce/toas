@@ -37,7 +37,7 @@ const SELECT_LABEL = Object.freeze({
   size: 13, weight: "medium", lineHeight: 16, color: "text-chrome", truncate: true, shrink: true, minW: 0,
 });
 
-export function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
+export function createSettingsView({ ui, i18n, menu, providers }) {
   const audioProviderIds = providerIdsFor(providers, "audio");
   const refineProviderId = refineProviderIdFor(providers);
   const refineProvider = providers.get(refineProviderId);
@@ -48,16 +48,16 @@ export function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
   const refineReasoningField =
     refineSelectionFields.find((field) => field.key === "reasoningEffort") || null;
 
-  function render({ config, inspection, connection, audioQuality, editors, actions }) {
+  function render({ config, inspection, connection, audioQuality, secretConfigured, editors, actions }) {
     return ui.col({ key: "toas-settings", w: "full", gap: 32 }, [
-      transcriptionSection({ config, inspection, connection, editors, actions }),
+      transcriptionSection({ config, inspection, connection, secretConfigured, editors, actions }),
       contextSection({ config, inspection, editors }),
-      refineSection({ config, inspection, connection, editors, actions }),
+      refineSection({ config, inspection, connection, secretConfigured, editors, actions }),
       recordingSection({ audioQuality, editors, actions }),
     ]);
   }
 
-  function transcriptionSection({ config, inspection, connection, editors, actions }) {
+  function transcriptionSection({ config, inspection, connection, secretConfigured, editors, actions }) {
     const providerId = config.transcription.provider;
     const provider = providers.get(providerId);
     const invalid = invalidPaths(inspection.primary.issues);
@@ -85,7 +85,7 @@ export function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
       rows.push(
         ...fields
           .filter((field) => field.type === "secret")
-          .map((field) => secretRow("transcription", providerId, field, invalid, editors)),
+          .map((field) => secretRow("transcription", providerId, field, invalid, secretConfigured, editors)),
         ...orderedSelection.map((field) =>
           transcriptionSelectionRow({ config, providerId, provider, field, invalid, editors, actions })
         ),
@@ -141,7 +141,7 @@ export function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
     ]);
   }
 
-  function refineSection({ config, inspection, connection, editors, actions }) {
+  function refineSection({ config, inspection, connection, secretConfigured, editors, actions }) {
     const rows = [
       row(
         "toas-refine-enabled",
@@ -174,7 +174,7 @@ export function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
       rows.push(
         ...refineFields
           .filter((field) => field.type === "secret")
-          .map((field) => secretRow("refine", refineProviderId, field, invalid, editors))
+          .map((field) => secretRow("refine", refineProviderId, field, invalid, secretConfigured, editors))
       );
       if (refineModelField) {
         rows.push(
@@ -337,7 +337,7 @@ export function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
       editors.transcription(providerId, field.key),
       {
         description:
-          field.type === "url" && field.key === "endpoint"
+          field.type === "url" && field.key === "endpoint" && field.default !== undefined
             ? i18n.T("settings.field.endpoint.description")
             : undefined,
         placeholder: field.default !== undefined ? String(field.default) : undefined,
@@ -346,10 +346,10 @@ export function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
     );
   }
 
-  function secretRow(section, providerId, field, invalid, editors) {
+  function secretRow(section, providerId, field, invalid, secretConfigured, editors) {
     const id = "toas-" + section + "-" + field.key;
     const fieldInvalid = invalid.has("providers." + providerId + "." + field.key);
-    const description = secretStore.has(providerId, field.key)
+    const description = secretConfigured(providerId, field.key)
       ? i18n.T("settings.secret.stored")
       : fieldInvalid
         ? i18n.T("settings.secret.missingRequired")

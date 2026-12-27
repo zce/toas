@@ -1689,6 +1689,9 @@ class VoiceInputController {
     }
     try {
       this._deliver(text, attempt.route);
+      if (result?.warning?.type === "refine-failed") {
+        this._services.Toast.Info(this._services.I18n.T("toast.refineFallback.title"), this._services.I18n.T("toast.refineFallback.description"));
+      }
     } finally {
       this._finish(attempt);
     }
@@ -1856,8 +1859,13 @@ function encodeStorageComponent(value) {
   return encoded;
 }
 function secretStorageKey(providerId, fieldKey) {
-  const key = "providers." + encodeStorageComponent(providerId) + "." + encodeStorageComponent(fieldKey);
-  if (!KEY_PATTERN.test(key)) {
+  const provider = encodeStorageComponent(providerId);
+  const field = encodeStorageComponent(fieldKey);
+  if (!provider || !field) {
+    throw new Error("Secret provider and field keys must be non-empty");
+  }
+  const key = "providers." + provider + "." + field;
+  if (!KEY_PATTERN.test(key) || key.startsWith("-") || key.includes("..")) {
     throw new Error("Encoded secret storage key is invalid");
   }
   return key;
@@ -1887,12 +1895,21 @@ class SecretStore {
     this._secrets = secrets;
     this._fields = secretFieldsFor(providers);
     this._cache = new Map;
+    this._versions = new Map;
     this._loadPromise = null;
     this._loaded = false;
     this._onError = onError;
   }
   isLoaded() {
     return this._loaded;
+  }
+  _version(coreKey) {
+    return this._versions.get(coreKey) ?? 0;
+  }
+  _bumpVersion(coreKey) {
+    const next = this._version(coreKey) + 1;
+    this._versions.set(coreKey, next);
+    return next;
   }
   ensureLoaded() {
     if (!this._loadPromise) {
@@ -1909,8 +1926,12 @@ class SecretStore {
         if (typeof this._secrets.GetAsync !== "function") {
           return;
         }
+        const version = this._version(coreKey);
         try {
           const value = await this._secrets.GetAsync(storageKey);
+          if (this._version(coreKey) !== version) {
+            return;
+          }
           if (typeof value === "string" && value.trim()) {
             this._cache.set(coreKey, value.trim());
           }
@@ -1948,14 +1969,36 @@ class SecretStore {
     if (!this._isAvailable()) {
       return false;
     }
+    const version = this._bumpVersion(coreKey);
     if (!value) {
       const hadValue = this._cache.has(coreKey);
-      this._cache.delete(coreKey);
-      if (!hadValue || typeof this._secrets.DeleteAsync !== "function") {
-        return true;
+      if (typeof this._secrets.DeleteAsync !== "function") {
+        return !hadValue;
       }
       try {
-        return await this._secrets.DeleteAsync(storageKey) !== false;
+        const deleted = await this._secrets.DeleteAsync(storageKey);
+        if (deleted !== false) {
+          if (this._version(coreKey) === version) {
+            this._cache.delete(coreKey);
+          }
+          return true;
+        }
+      } catch (error) {
+        this._onError?.(error, { storageKey });
+        return false;
+      }
+      if (typeof this._secrets.GetAsync !== "function") {
+        return false;
+      }
+      try {
+        const current = await this._secrets.GetAsync(storageKey);
+        if (current == null || typeof current === "string" && !current.trim()) {
+          if (this._version(coreKey) === version) {
+            this._cache.delete(coreKey);
+          }
+          return true;
+        }
+        return false;
       } catch (error) {
         this._onError?.(error, { storageKey });
         return false;
@@ -1969,7 +2012,9 @@ class SecretStore {
       if (saved === false) {
         return false;
       }
-      this._cache.set(coreKey, value);
+      if (this._version(coreKey) === version) {
+        this._cache.set(coreKey, value);
+      }
       return true;
     } catch (error) {
       this._onError?.(error, { storageKey });
@@ -1996,11 +2041,11 @@ class SecretStore {
 
 // src/connection.js
 var CONNECTION_TEST_TIMEOUT_MS = 1e4;
-async function testConnection({ config, providers, secrets, transport, role }) {
+async function testConnection({ config, providers, secrets, transport, role, signal = null }) {
   if (role !== "primary" && role !== "refine") {
     throw processingError("configuration", `Unknown connection test role: ${String(role)}`);
   }
-  const coreConfig = toCoreConfig(config, providers);
+  const coreConfig = snapshotProcessingConfig(config, providers);
   if (role === "refine" && !coreConfig.refine.enabled) {
     throw processingError("configuration", "Enable Refine first.");
   }
@@ -2028,12 +2073,13 @@ async function testConnection({ config, providers, secrets, transport, role }) {
       input,
       context: { text: "" },
       instructions: role === "refine" ? coreConfig.refine.instructions || "" : null,
-      signal: null
+      signal
     });
   } catch (error) {
-    if (error?.category !== "no-text") {
-      throw error;
+    if (role === "primary" && error?.category === "no-text") {
+      return;
     }
+    throw error;
   }
 }
 
@@ -2175,7 +2221,7 @@ function describeIssue(issue, provider, providerId, i18n) {
     return i18n.T("settings.issues.incomplete", { provider: providerLabel });
   }
   if (code === "invalid" && field) {
-    if (field.key === "endpoint") {
+    if (field.key === "endpoint" && /must use https\b/i.test(String(issue.message ?? ""))) {
       return i18n.T("settings.issues.endpointInvalid", { provider: providerLabel });
     }
     return i18n.T("settings.issues.invalid", {
@@ -2241,7 +2287,7 @@ var SELECT_LABEL = Object.freeze({
   shrink: true,
   minW: 0
 });
-function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
+function createSettingsView({ ui, i18n, menu, providers }) {
   const audioProviderIds = providerIdsFor(providers, "audio");
   const refineProviderId = refineProviderIdFor(providers);
   const refineProvider = providers.get(refineProviderId);
@@ -2250,15 +2296,15 @@ function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
   const refineSelectionFields = selectionFieldsFor(refineProvider, "text");
   const refineModelField = refineSelectionFields.find((field) => field.key === "model") || null;
   const refineReasoningField = refineSelectionFields.find((field) => field.key === "reasoningEffort") || null;
-  function render({ config, inspection, connection, audioQuality, editors, actions }) {
+  function render({ config, inspection, connection, audioQuality, secretConfigured, editors, actions }) {
     return ui.col({ key: "toas-settings", w: "full", gap: 32 }, [
-      transcriptionSection({ config, inspection, connection, editors, actions }),
+      transcriptionSection({ config, inspection, connection, secretConfigured, editors, actions }),
       contextSection({ config, inspection, editors }),
-      refineSection({ config, inspection, connection, editors, actions }),
+      refineSection({ config, inspection, connection, secretConfigured, editors, actions }),
       recordingSection({ audioQuality, editors, actions })
     ]);
   }
-  function transcriptionSection({ config, inspection, connection, editors, actions }) {
+  function transcriptionSection({ config, inspection, connection, secretConfigured, editors, actions }) {
     const providerId = config.transcription.provider;
     const provider = providers.get(providerId);
     const invalid = invalidPaths(inspection.primary.issues);
@@ -2273,7 +2319,7 @@ function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
       const selectionFields = selectionFieldsFor(provider, "audio");
       const modelField = selectionFields.find((field) => field.key === "model");
       const orderedSelection = modelField ? [modelField, ...selectionFields.filter((field) => field !== modelField)] : selectionFields;
-      rows.push(...fields.filter((field) => field.type === "secret").map((field) => secretRow("transcription", providerId, field, invalid, editors)), ...orderedSelection.map((field) => transcriptionSelectionRow({ config, providerId, provider, field, invalid, editors, actions })), ...fields.filter((field) => field.type !== "secret").map((field) => transcriptionFieldRow({ providerId, field, invalid, editors })), connectionRow("primary", "toas-transcription-connection", connection, actions));
+      rows.push(...fields.filter((field) => field.type === "secret").map((field) => secretRow("transcription", providerId, field, invalid, secretConfigured, editors)), ...orderedSelection.map((field) => transcriptionSelectionRow({ config, providerId, provider, field, invalid, editors, actions })), ...fields.filter((field) => field.type !== "secret").map((field) => transcriptionFieldRow({ providerId, field, invalid, editors })), connectionRow("primary", "toas-transcription-connection", connection, actions));
     }
     const children = [
       ui.settingsList({ key: "toas-transcription-list", title: i18n.T("settings.transcription.title") }, rows)
@@ -2299,7 +2345,7 @@ function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
       ])
     ]);
   }
-  function refineSection({ config, inspection, connection, editors, actions }) {
+  function refineSection({ config, inspection, connection, secretConfigured, editors, actions }) {
     const rows = [
       row("toas-refine-enabled", i18n.T("settings.refine.enable.title"), i18n.T("settings.refine.enable.description"), ui.switch({
         key: "toas-refine-enabled-switch",
@@ -2316,7 +2362,7 @@ function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
           invalid: invalid.has("providers." + refineProviderId + "." + refineUrlField.key)
         }));
       }
-      rows.push(...refineFields.filter((field) => field.type === "secret").map((field) => secretRow("refine", refineProviderId, field, invalid, editors)));
+      rows.push(...refineFields.filter((field) => field.type === "secret").map((field) => secretRow("refine", refineProviderId, field, invalid, secretConfigured, editors)));
       if (refineModelField) {
         rows.push(editorRow("toas-refine-model", fieldLabel(refineModelField, i18n), editors.refine.model, {
           placeholder: i18n.T("settings.refine.model.placeholder"),
@@ -2398,15 +2444,15 @@ function createSettingsView({ ui, i18n, menu, providers, secretStore }) {
   }
   function transcriptionFieldRow({ providerId, field, invalid, editors }) {
     return editorRow("toas-transcription-" + field.key, fieldLabel(field, i18n), editors.transcription(providerId, field.key), {
-      description: field.type === "url" && field.key === "endpoint" ? i18n.T("settings.field.endpoint.description") : undefined,
+      description: field.type === "url" && field.key === "endpoint" && field.default !== undefined ? i18n.T("settings.field.endpoint.description") : undefined,
       placeholder: field.default !== undefined ? String(field.default) : undefined,
       invalid: invalid.has("providers." + providerId + "." + field.key)
     });
   }
-  function secretRow(section, providerId, field, invalid, editors) {
+  function secretRow(section, providerId, field, invalid, secretConfigured, editors) {
     const id = "toas-" + section + "-" + field.key;
     const fieldInvalid = invalid.has("providers." + providerId + "." + field.key);
-    const description = secretStore.has(providerId, field.key) ? i18n.T("settings.secret.stored") : fieldInvalid ? i18n.T("settings.secret.missingRequired") : i18n.T("settings.secret.missing");
+    const description = secretConfigured(providerId, field.key) ? i18n.T("settings.secret.stored") : fieldInvalid ? i18n.T("settings.secret.missingRequired") : i18n.T("settings.secret.missing");
     return editorRow(id, fieldLabel(field, i18n), editors.secret(providerId, field.key), {
       description,
       placeholder: i18n.T("settings.secret.placeholder"),
@@ -2545,14 +2591,15 @@ function createSettingsPage({
   onError = null
 }) {
   const { configStore, contextStore, audioQualityStore, minDurationStore } = stores;
-  const view = createSettingsView({ ui, i18n, menu, providers, secretStore });
+  const view = createSettingsView({ ui, i18n, menu, providers });
   const audioProviderIds = providerIdsFor(providers, "audio");
+  const refineProviderId = refineProviderIdFor(providers);
   let disposed = false;
   let syncing = false;
   let secretErrorShown = false;
   const connection = {
-    primary: { status: "idle", error: null, seq: 0 },
-    refine: { status: "idle", error: null, seq: 0 }
+    primary: { status: "idle", error: null, seq: 0, signal: null },
+    refine: { status: "idle", error: null, seq: 0, signal: null }
   };
   const secretEntries = new Map;
   const secretChains = new Map;
@@ -2564,10 +2611,12 @@ function createSettingsPage({
       field: secret.field,
       editor: ctx.CreateEditor(secretStore.value(secret.providerId, secret.fieldKey)),
       timer: null,
-      pending: undefined
+      pending: undefined,
+      touched: false
     });
   }
   const initialConfig = normalizeProcessingConfig(configStore.Get(), providers);
+  let lastConfigKey = configKey(initialConfig);
   for (const providerId of audioProviderIds) {
     const provider = providers.get(providerId);
     if (!provider) {
@@ -2643,6 +2692,9 @@ function createSettingsPage({
     editor.FocusChanged.Connect((focused) => {
       if (!focused) {
         flushSecretSave(entry);
+        if (!entry.touched) {
+          setEditorText(editor, secretStore.value(entry.providerId, entry.field.key));
+        }
       }
     });
     editor.Submitted.Connect(() => flushSecretSave(entry));
@@ -2680,7 +2732,11 @@ function createSettingsPage({
   });
   minDurationEditor.Submitted.Connect(() => commitMinDuration());
   configStore.Changed.Connect(() => {
-    resetConnections();
+    const key = configKey(currentConfig());
+    if (key !== lastConfigKey) {
+      lastConfigKey = key;
+      resetConnections();
+    }
     syncEditors();
     changed.Fire();
   });
@@ -2697,13 +2753,23 @@ function createSettingsPage({
   function currentConfig() {
     return normalizeProcessingConfig(configStore.Get(), providers);
   }
-  function updateConfig(mutator) {
+  function updateConfig(mutator, role = null) {
     if (disposed) {
       return;
     }
     const config = currentConfig();
     mutator(config);
-    configStore.Set(normalizeProcessingConfig(config, providers));
+    const next = normalizeProcessingConfig(config, providers);
+    const nextKey = configKey(next);
+    if (nextKey !== lastConfigKey) {
+      lastConfigKey = nextKey;
+      if (role) {
+        resetConnection(role);
+      } else {
+        resetConnections();
+      }
+    }
+    configStore.Set(next);
   }
   function setEditorText(editor, text) {
     const next = String(text ?? "");
@@ -2742,7 +2808,7 @@ function createSettingsPage({
       return;
     }
     for (const entry of secretEntries.values()) {
-      if (entry.editor.Focused() || entry.timer != null || entry.pending !== undefined) {
+      if (entry.touched || entry.editor.Focused() || entry.timer != null || entry.pending !== undefined) {
         continue;
       }
       setEditorText(entry.editor, secretStore.value(entry.providerId, entry.field.key));
@@ -2750,8 +2816,12 @@ function createSettingsPage({
     changed.Fire();
   }
   function queueSecretSave(entry, value) {
+    entry.touched = true;
     entry.pending = String(value ?? "");
-    resetConnections();
+    const role = entry.providerId === refineProviderId ? "refine" : "primary";
+    if (resetConnection(role)) {
+      changed.Fire();
+    }
     if (entry.timer != null) {
       clearTimeout(entry.timer);
     }
@@ -2796,9 +2866,17 @@ function createSettingsPage({
   }
   function resetConnection(role) {
     const state = connection[role];
+    const wasActive = state.status !== "idle" || state.error !== null || state.signal !== null;
     state.seq += 1;
+    if (state.signal) {
+      try {
+        state.signal.abort();
+      } catch {}
+      state.signal = null;
+    }
     state.status = "idle";
     state.error = null;
+    return wasActive;
   }
   function resetConnections() {
     resetConnection("primary");
@@ -2810,12 +2888,17 @@ function createSettingsPage({
       return;
     }
     const seq = ++state.seq;
+    const signal = new AttemptSignal;
+    state.signal = signal;
     state.status = "running";
     state.error = null;
     changed.Fire();
     (async () => {
+      if (!secretStore.isLoaded?.()) {
+        await secretStore.ensureLoaded();
+      }
       await flushPendingSecretSaves();
-      if (disposed || state.seq !== seq) {
+      if (disposed || state.seq !== seq || signal.aborted) {
         return;
       }
       try {
@@ -2824,22 +2907,38 @@ function createSettingsPage({
           providers,
           secrets: secretStore.snapshot(),
           transport,
-          role
+          role,
+          signal
         });
-        if (disposed || state.seq !== seq) {
+        if (disposed || state.seq !== seq || signal.aborted) {
           return;
         }
         state.status = "ok";
         state.error = null;
+        state.signal = null;
       } catch (error) {
         if (disposed || state.seq !== seq) {
           return;
         }
-        state.status = "error";
-        state.error = error;
+        state.signal = null;
+        if (signal.aborted || error?.category === "cancelled") {
+          state.status = "idle";
+          state.error = null;
+        } else {
+          state.status = "error";
+          state.error = error;
+        }
       }
       changed.Fire();
-    })().catch((error) => onError?.(error));
+    })().catch((error) => {
+      if (!disposed && state.seq === seq) {
+        state.status = "idle";
+        state.error = null;
+        state.signal = null;
+        changed.Fire();
+      }
+      onError?.(error);
+    });
   }
   function switchTranscriptionProvider(providerId) {
     if (!providerId) {
@@ -2849,7 +2948,7 @@ function createSettingsPage({
       if (config.transcription.provider !== providerId) {
         selectTranscriptionProvider(config, providerId, providers);
       }
-    });
+    }, "primary");
   }
   function renderPage() {
     const config = currentConfig();
@@ -2859,6 +2958,7 @@ function createSettingsPage({
       inspection,
       connection,
       audioQuality: resolveAudioQuality(audioQualityStore.Get()),
+      secretConfigured: (providerId, fieldKey) => secretStore.has(providerId, fieldKey),
       editors: {
         transcription: (providerId, fieldKey) => transcriptionEntryByKey.get(keyOf(providerId, fieldKey)).editor,
         secret: (providerId, fieldKey) => secretEntries.get(keyOf(providerId, fieldKey)).editor,
@@ -2872,9 +2972,9 @@ function createSettingsPage({
           updateConfig((config) => {
             const values = config.transcription.providers[providerId] ??= {};
             values[fieldKey] = value;
-          });
+          }, "primary");
         },
-        updateRefine: (patch) => updateConfig((config) => Object.assign(config.refine, patch)),
+        updateRefine: (patch) => updateConfig((config) => Object.assign(config.refine, patch), "refine"),
         setAudioQuality: (value) => audioQualityStore.Set(resolveAudioQuality(value)),
         testConnection: runConnectionTest
       }
@@ -2909,6 +3009,9 @@ function createSettingsPage({
 }
 function keyOf(providerId, fieldKey) {
   return providerId + ":" + fieldKey;
+}
+function configKey(config) {
+  return JSON.stringify({ transcription: config.transcription, refine: config.refine });
 }
 
 // src/transport.js

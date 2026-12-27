@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { deferred } from "./helpers.js";
 import { providers } from "../../core/providers/registry.js";
 import {
   SecretStore,
@@ -59,6 +60,8 @@ describe("secret key mapping", () => {
     expect(secretStorageKey("openai-compatible", "key")).toBe(
       "providers.openai-compatible.key"
     );
+    expect(() => secretStorageKey("", "key")).toThrow();
+    expect(() => secretStorageKey("qwen", "")).toThrow();
   });
 
   test("lists all Core secret fields", () => {
@@ -113,7 +116,96 @@ describe("SecretStore", () => {
 
     const before = fake.calls.length;
     expect(await store.set("qwen", "key", "")).toBe(true);
-    expect(fake.calls.length).toBe(before);
+    expect(fake.map.has("providers.qwen.key")).toBe(false);
+    expect(store.snapshot()).toEqual({});
+    expect(fake.calls.length).toBeGreaterThan(before);
+  });
+
+  test("lets a local save win over a slow initial load", async () => {
+    const gate = deferred();
+    const map = new Map([["providers.qwen.key", "sk-old"]]);
+    const secrets = {
+      Available: () => true,
+      GetAsync: async (key) => (key === "providers.qwen.key" ? await gate.promise : null),
+      SetAsync: async (key, value) => {
+        map.set(key, value);
+        return true;
+      },
+      DeleteAsync: async (key) => map.delete(key),
+    };
+    const store = new SecretStore({ secrets, providers });
+    const loading = store.ensureLoaded();
+    await Promise.resolve();
+    expect(await store.set("qwen", "key", "sk-new")).toBe(true);
+    gate.resolve("sk-old");
+    await loading;
+    expect(store.snapshot()).toEqual({ "providers/qwen/key": "sk-new" });
+  });
+
+  test("keeps its cache when keychain deletion fails and retries cleanly", async () => {
+    let failDelete = true;
+    const map = new Map([["providers.qwen.key", "sk-stored"]]);
+    const errors = [];
+    const secrets = {
+      Available: () => true,
+      GetAsync: async (key) => (map.has(key) ? map.get(key) : null),
+      SetAsync: async (key, value) => {
+        map.set(key, value);
+        return true;
+      },
+      DeleteAsync: async (key) => {
+        if (failDelete) {
+          throw new Error("keychain locked");
+        }
+        return map.delete(key);
+      },
+    };
+    const store = new SecretStore({
+      secrets,
+      providers,
+      onError: (error, meta) => errors.push([error.message, meta.storageKey]),
+    });
+    await store.ensureLoaded();
+    expect(store.has("qwen", "key")).toBe(true);
+    expect(await store.set("qwen", "key", "")).toBe(false);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(store.has("qwen", "key")).toBe(true);
+    failDelete = false;
+    expect(await store.set("qwen", "key", "")).toBe(true);
+    expect(store.has("qwen", "key")).toBe(false);
+    expect(map.has("providers.qwen.key")).toBe(false);
+  });
+
+  test("treats an already-absent key as deleted but keeps a key that still exists", async () => {
+    const map = new Map([["providers.qwen.key", "sk-other-window"]]);
+    const absentSecrets = {
+      Available: () => true,
+      GetAsync: async (key) => (map.has(key) ? map.get(key) : null),
+      SetAsync: async (key, value) => {
+        map.set(key, value);
+        return true;
+      },
+      DeleteAsync: async () => false,
+    };
+    const store = new SecretStore({ secrets: absentSecrets, providers });
+    await store.ensureLoaded();
+    expect(store.has("qwen", "key")).toBe(true);
+    map.delete("providers.qwen.key");
+    expect(await store.set("qwen", "key", "")).toBe(true);
+    expect(store.has("qwen", "key")).toBe(false);
+
+    const locked = new Map([["providers.qwen.key", "sk-locked"]]);
+    const existingSecrets = {
+      Available: () => true,
+      GetAsync: async (key) => (locked.has(key) ? locked.get(key) : null),
+      SetAsync: async () => true,
+      DeleteAsync: async () => false,
+    };
+    const lockedStore = new SecretStore({ secrets: existingSecrets, providers });
+    await lockedStore.ensureLoaded();
+    expect(await lockedStore.set("qwen", "key", "")).toBe(false);
+    expect(lockedStore.has("qwen", "key")).toBe(true);
+    expect(locked.has("providers.qwen.key")).toBe(true);
   });
 
   test("handles unavailable and failing keychains", async () => {

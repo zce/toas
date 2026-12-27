@@ -51,12 +51,13 @@ export function decodeStorageComponent(value) {
 }
 
 export function secretStorageKey(providerId, fieldKey) {
-  const key =
-    "providers." +
-    encodeStorageComponent(providerId) +
-    "." +
-    encodeStorageComponent(fieldKey);
-  if (!KEY_PATTERN.test(key)) {
+  const provider = encodeStorageComponent(providerId);
+  const field = encodeStorageComponent(fieldKey);
+  if (!provider || !field) {
+    throw new Error("Secret provider and field keys must be non-empty");
+  }
+  const key = "providers." + provider + "." + field;
+  if (!KEY_PATTERN.test(key) || key.startsWith("-") || key.includes("..")) {
     throw new Error("Encoded secret storage key is invalid");
   }
   return key;
@@ -98,6 +99,7 @@ export class SecretStore {
     this._secrets = secrets;
     this._fields = secretFieldsFor(providers);
     this._cache = new Map();
+    this._versions = new Map();
     this._loadPromise = null;
     this._loaded = false;
     this._onError = onError;
@@ -105,6 +107,16 @@ export class SecretStore {
 
   isLoaded() {
     return this._loaded;
+  }
+
+  _version(coreKey) {
+    return this._versions.get(coreKey) ?? 0;
+  }
+
+  _bumpVersion(coreKey) {
+    const next = this._version(coreKey) + 1;
+    this._versions.set(coreKey, next);
+    return next;
   }
 
   ensureLoaded() {
@@ -124,8 +136,12 @@ export class SecretStore {
           if (typeof this._secrets.GetAsync !== "function") {
             return;
           }
+          const version = this._version(coreKey);
           try {
             const value = await this._secrets.GetAsync(storageKey);
+            if (this._version(coreKey) !== version) {
+              return;
+            }
             if (typeof value === "string" && value.trim()) {
               this._cache.set(coreKey, value.trim());
             }
@@ -171,14 +187,39 @@ export class SecretStore {
       return false;
     }
 
+    const version = this._bumpVersion(coreKey);
     if (!value) {
       const hadValue = this._cache.has(coreKey);
-      this._cache.delete(coreKey);
-      if (!hadValue || typeof this._secrets.DeleteAsync !== "function") {
-        return true;
+      if (typeof this._secrets.DeleteAsync !== "function") {
+        return !hadValue;
       }
       try {
-        return (await this._secrets.DeleteAsync(storageKey)) !== false;
+        const deleted = await this._secrets.DeleteAsync(storageKey);
+        if (deleted !== false) {
+          if (this._version(coreKey) === version) {
+            this._cache.delete(coreKey);
+          }
+          return true;
+        }
+      } catch (error) {
+        this._onError?.(error, { storageKey });
+        return false;
+      }
+
+      // OpenCode reports false when a key is already absent; confirm absence
+      // before reporting failure so another window's deletion stays idempotent.
+      if (typeof this._secrets.GetAsync !== "function") {
+        return false;
+      }
+      try {
+        const current = await this._secrets.GetAsync(storageKey);
+        if (current == null || (typeof current === "string" && !current.trim())) {
+          if (this._version(coreKey) === version) {
+            this._cache.delete(coreKey);
+          }
+          return true;
+        }
+        return false;
       } catch (error) {
         this._onError?.(error, { storageKey });
         return false;
@@ -193,7 +234,9 @@ export class SecretStore {
       if (saved === false) {
         return false;
       }
-      this._cache.set(coreKey, value);
+      if (this._version(coreKey) === version) {
+        this._cache.set(coreKey, value);
+      }
       return true;
     } catch (error) {
       this._onError?.(error, { storageKey });

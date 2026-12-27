@@ -60,7 +60,7 @@
   "settings.refine.model.placeholder": "例如 gpt-4o-mini、gemma4",
   "settings.refine.instructions.title": "指令",
   "settings.refine.instructions.description": "描述希望如何改写转写文本。",
-  "settings.refine.instructions.placeholder": "描述希望 Refine 如何清理或改写转写文本。\n\n示例：\n去掉口头禅，修正标点，技术术语保留英文。\n只输出最终文本，不要附带说明。",
+  "settings.refine.instructions.placeholder": "描述希望润色如何清理或改写转写文本。\n\n示例：\n去掉口头禅，修正标点，技术术语保留英文。\n只输出最终文本，不要附带说明。",
   "settings.refine.onError.title": "润色失败时",
   "settings.refine.onError.description": "使用原始转写文本，或让本次语音输入失败。",
   "settings.refine.onError.fallback": "使用转写文本",
@@ -99,5 +99,7 @@
   "settings.issues.endpointInvalid": "{{provider}} 端点必须使用 https。",
   "settings.issues.invalid": "无效项：{{provider}} {{field}}。",
   "settings.issues.incomplete": "请补全 {{provider}} 的必填项。",
-  "settings.issues.check": "请检查 {{provider}} 的设置。"
+  "settings.issues.check": "请检查 {{provider}} 的设置。",
+  "toast.refineFallback.title": "润色失败",
+  "toast.refineFallback.description": "已使用原始转写文本。"
 }

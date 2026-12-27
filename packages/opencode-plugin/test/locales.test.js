@@ -38,26 +38,42 @@ describe("locales", () => {
     }
   });
 
-  test("every literal key in src exists in both catalogs", () => {
+  test("every literal key in src exists in both catalogs and no key is orphaned", () => {
     const keys = sourceKeys();
+    const used = new Set();
     expect(keys.size).toBeGreaterThan(30);
     for (const key of keys) {
       if (key.endsWith(".")) {
         continue;
       }
       if (key.startsWith("failure.") && !key.endsWith(".title") && !key.endsWith(".guidance")) {
+        used.add(key + ".title");
+        used.add(key + ".guidance");
         expect(en[key + ".title"], "missing en key " + key + ".title").toBeTypeOf("string");
         expect(zh[key + ".title"], "missing zh key " + key + ".title").toBeTypeOf("string");
         expect(en[key + ".guidance"], "missing en key " + key + ".guidance").toBeTypeOf("string");
         expect(zh[key + ".guidance"], "missing zh key " + key + ".guidance").toBeTypeOf("string");
         continue;
       }
+      if (!key.startsWith("failure.")) {
+        used.add(key);
+      }
       expect(en[key], "missing en translation for " + key).toBeTypeOf("string");
       expect(zh[key], "missing zh translation for " + key).toBeTypeOf("string");
     }
     for (const id of ["minimum", "low", "standard", "high", "maximum"]) {
-      expect(en["settings.audio.quality." + id]).toBeTypeOf("string");
-      expect(zh["settings.audio.quality." + id]).toBeTypeOf("string");
+      const key = "settings.audio.quality." + id;
+      used.add(key);
+      expect(en[key]).toBeTypeOf("string");
+      expect(zh[key]).toBeTypeOf("string");
+    }
+    for (const key of Object.keys(en)) {
+      expect(used.has(key), "orphan catalog key " + key).toBe(true);
+    }
+    for (const key of Object.keys(en)) {
+      const vars = (text) =>
+        [...String(text).matchAll(/\{\{([^}]+)\}\}/g)].map((match) => match[1]).sort();
+      expect(vars(zh[key]), "placeholder mismatch for " + key).toEqual(vars(en[key]));
     }
   });
 

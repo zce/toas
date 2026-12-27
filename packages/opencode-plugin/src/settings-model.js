@@ -155,7 +155,10 @@ function describeIssue(issue, provider, providerId, i18n) {
     return i18n.T("settings.issues.incomplete", { provider: providerLabel });
   }
   if (code === "invalid" && field) {
-    if (field.key === "endpoint") {
+    if (
+      field.key === "endpoint" &&
+      /must use https\b/i.test(String(issue.message ?? ""))
+    ) {
       return i18n.T("settings.issues.endpointInvalid", { provider: providerLabel });
     }
     return i18n.T("settings.issues.invalid", {

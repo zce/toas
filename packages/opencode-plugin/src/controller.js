@@ -231,6 +231,12 @@ export class VoiceInputController {
     }
     try {
       this._deliver(text, attempt.route);
+      if (result?.warning?.type === "refine-failed") {
+        this._services.Toast.Info(
+          this._services.I18n.T("toast.refineFallback.title"),
+          this._services.I18n.T("toast.refineFallback.description")
+        );
+      }
     } finally {
       this._finish(attempt);
     }

@@ -46,6 +46,9 @@ function createHarness(options = {}) {
       return this.selection;
     },
     InsertText(text) {
+      if (options.insertThrows) {
+        throw new Error("composer unavailable");
+      }
       this.insertCalls.push(text);
       this.text = this.text.slice(0, this.selection.start) + text + this.text.slice(this.selection.stop);
       this.selection = { start: this.selection.start + text.length, stop: this.selection.start + text.length };
@@ -58,6 +61,7 @@ function createHarness(options = {}) {
   const toasts = [];
   const errors = [];
   const successes = [];
+  const infos = [];
   const openSettings = [];
   const stateChanges = [];
   const runner = options.runner ?? {
@@ -112,6 +116,9 @@ function createHarness(options = {}) {
       Error(title, description) {
         errors.push({ title, description });
       },
+      Info(title, description) {
+        infos.push({ title, description });
+      },
     },
     I18n: { T: (key) => key },
     Layout: {
@@ -139,6 +146,7 @@ function createHarness(options = {}) {
     toasts,
     errors,
     successes,
+    infos,
     openSettings,
     stateChanges,
     setRoute(route) {
@@ -380,5 +388,52 @@ describe("VoiceInputController", () => {
     expect(h.controller.phase()).toBe("idle");
     expect(h.audio.handles[0].state.cancelCalls).toBe(1);
     expect(await h.controller.start()).toBe(false);
+  });
+
+  test("shows an informational toast when Refine falls back to the transcript", async () => {
+    const runner = {
+      calls: [],
+      async run(args) {
+        this.calls.push(args);
+        return {
+          text: "raw text",
+          warning: { type: "refine-failed", provider: "openai-compatible", message: "boom" },
+        };
+      },
+    };
+    const h = createHarness({ runner });
+    await h.controller.start();
+    h.controller.stop();
+    await h.controller.whenIdle();
+    expect(h.composer.insertCalls).toEqual(["raw text"]);
+    expect(h.infos).toEqual([
+      { title: "toast.refineFallback.title", description: "toast.refineFallback.description" },
+    ]);
+  });
+
+  test("handles stop before capture resolves and falls back when insertion throws", async () => {
+    const gate = deferred();
+    const handle = createHandle(makeWav({ frames: 16000 }));
+    const audio = {
+      calls: [],
+      StartCaptureAsync(opts) {
+        this.calls.push(opts);
+        return gate.promise;
+      },
+    };
+    const h = createHarness({ audio, insertThrows: true, resultText: "world" });
+    const starting = h.controller.start();
+    expect(h.controller.phase()).toBe("recording");
+    expect(h.controller.stop()).toBe(true);
+    expect(h.controller.phase()).toBe("transcribing");
+    gate.resolve(handle);
+    expect(await starting).toBe(true);
+    await h.controller.whenIdle();
+    expect(handle.state.stopCalls).toBe(1);
+    expect(h.composer.insertCalls).toEqual([]);
+    expect(h.copied).toEqual(["world"]);
+    expect(h.successes).toEqual([
+      { title: "toast.copied", description: "toast.copied.description" },
+    ]);
   });
 });

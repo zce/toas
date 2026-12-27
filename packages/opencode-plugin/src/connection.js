@@ -3,15 +3,15 @@
 
 import { createProcessor, processingError, resolveSelection } from "../../core/process.js";
 import { createAudioInput, createSilentWav } from "./audio.js";
-import { toCoreConfig } from "./config.js";
+import { snapshotProcessingConfig } from "./config.js";
 
 export const CONNECTION_TEST_TIMEOUT_MS = 10000;
 
-export async function testConnection({ config, providers, secrets, transport, role }) {
+export async function testConnection({ config, providers, secrets, transport, role, signal = null }) {
   if (role !== "primary" && role !== "refine") {
     throw processingError("configuration", `Unknown connection test role: ${String(role)}`);
   }
-  const coreConfig = toCoreConfig(config, providers);
+  const coreConfig = snapshotProcessingConfig(config, providers);
   if (role === "refine" && !coreConfig.refine.enabled) {
     throw processingError("configuration", "Enable Refine first.");
   }
@@ -49,11 +49,13 @@ export async function testConnection({ config, providers, secrets, transport, ro
       input,
       context: { text: "" },
       instructions: role === "refine" ? coreConfig.refine.instructions || "" : null,
-      signal: null,
+      signal,
     });
   } catch (error) {
-    if (error?.category !== "no-text") {
-      throw error;
+    // Silent audio legitimately produces no speech; refine must return text.
+    if (role === "primary" && error?.category === "no-text") {
+      return;
     }
+    throw error;
   }
 }

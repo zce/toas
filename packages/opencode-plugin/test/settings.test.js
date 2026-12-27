@@ -176,7 +176,7 @@ function createConnectionTransport(responder) {
     calls,
     async send(request, signal, timeoutMs) {
       calls.push({ request, signal, timeoutMs });
-      return await responder(request);
+      return await responder(request, signal, timeoutMs);
     },
   };
 }
@@ -185,6 +185,7 @@ async function createPage({
   config = {},
   initialSecrets = { "providers.qwen.key": "stored-key" },
   transport = null,
+  secrets = null,
 } = {}) {
   const configStore = createValueStore(config);
   const contextStore = createValueStore("");
@@ -192,7 +193,7 @@ async function createPage({
   const minDurationStore = createValueStore(600);
   const changed = createSignal();
   const errors = [];
-  const fakeSecrets = createFakeSecrets(initialSecrets);
+  const fakeSecrets = secrets ?? createFakeSecrets(initialSecrets);
   const secretStore = new SecretStore({ secrets: fakeSecrets, providers });
   const editors = [];
   const ui = createUi();
@@ -642,6 +643,12 @@ describe("settings page", () => {
     root = h.render();
     expect(findRow(root, "toas-transcription-connection").control.props.loading).toBe(false);
 
+    findRow(root, "toas-refine-enabled").control.props.onChange({ checked: true });
+    root = h.render();
+    expect(findRow(root, "toas-transcription-connection").props.description).toBe(
+      "settings.connection.success"
+    );
+
     const endpointEditor = findRow(root, "toas-transcription-endpoint").control.props.editor;
     endpointEditor.Focus();
     endpointEditor.SetText("https://custom.qwen.test/asr");
@@ -708,5 +715,135 @@ describe("settings page", () => {
     expect(collectText(callout)).toContain("settings.issues.endpointInvalid");
     expect(collectText(callout)).toContain("provider=Qwen");
     expect(findRow(root, "toas-transcription-endpoint").control.props.invalid).toBe(true);
+  });
+
+  test("waits for initial secret loading before testing the connection", async () => {
+    const gate = deferred();
+    const secrets = {
+      Available: () => true,
+      GetAsync: async (key) =>
+        key === "providers.qwen.key" ? await gate.promise : null,
+      SetAsync: async () => true,
+      DeleteAsync: async () => true,
+    };
+    const transport = createConnectionTransport(() => ({
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body: jsonBytes({ output: { text: "ok" } }),
+    }));
+    const h = await createPage({ secrets, transport });
+    const root = h.render();
+    findRow(root, "toas-transcription-connection").control.props.onPress();
+    await flushMicrotasks(12);
+    expect(transport.calls.length).toBe(0);
+    gate.resolve("sk-stored");
+    await waitFor(
+      () =>
+        findRow(h.render(), "toas-transcription-connection").props.description ===
+        "settings.connection.success"
+    );
+    expect(transport.calls.length).toBe(1);
+    expect(transport.calls[0].request.headers.Authorization).toBe("Bearer sk-stored");
+  });
+
+  test("does not overwrite an edited API key when initial loading finishes late", async () => {
+    const gate = deferred();
+    const map = new Map([["providers.qwen.key", "sk-old"]]);
+    const secrets = {
+      Available: () => true,
+      GetAsync: async (key) =>
+        key === "providers.qwen.key" ? await gate.promise : null,
+      SetAsync: async (key, value) => {
+        map.set(key, value);
+        return true;
+      },
+      DeleteAsync: async (key) => map.delete(key),
+    };
+    const h = await createPage({ secrets });
+    let root = h.render();
+    const editor = findRow(root, "toas-transcription-key").control.props.editor;
+    editor.Focus();
+    editor.SetText("sk-new");
+    editor.Blur();
+    await flushMicrotasks(12);
+    expect(map.get("providers.qwen.key")).toBe("sk-new");
+    gate.resolve("sk-old");
+    await flushMicrotasks(12);
+    root = h.render();
+    expect(findRow(root, "toas-transcription-key").control.props.editor.Text()).toBe("sk-new");
+    expect(h.secretStore.snapshot()).toEqual({ "providers/qwen/key": "sk-new" });
+  });
+
+  test("aborts in-flight Connection tests on edit and ignores stale results", async () => {
+    const gate = deferred();
+    let sends = 0;
+    const transport = createConnectionTransport(async (request, signal) => {
+      sends += 1;
+      if (sends === 1) {
+        return await new Promise((_, reject) => {
+          signal.addEventListener("abort", () => {
+            const error = new Error("Request was cancelled");
+            error.category = "cancelled";
+            reject(error);
+          });
+        });
+      }
+      return await gate.promise;
+    });
+    const h = await createPage({ transport });
+    let root = h.render();
+    findRow(root, "toas-transcription-connection").control.props.onPress();
+    await waitFor(() => transport.calls.length === 1);
+    const firstSignal = transport.calls[0].signal;
+    expect(firstSignal.aborted).toBe(false);
+    const endpointEditor = findRow(root, "toas-transcription-endpoint").control.props.editor;
+    endpointEditor.Focus();
+    endpointEditor.SetText("https://custom.qwen.test/asr");
+    endpointEditor.Blur();
+    expect(firstSignal.aborted).toBe(true);
+    await flushMicrotasks(12);
+    root = h.render();
+    expect(findRow(root, "toas-transcription-connection").props.description).toBe(
+      "settings.connection.description"
+    );
+
+    findRow(root, "toas-transcription-connection").control.props.onPress();
+    await waitFor(() => transport.calls.length === 2);
+    const secondSignal = transport.calls[1].signal;
+    endpointEditor.Focus();
+    endpointEditor.SetText("https://custom.qwen.test/asr2");
+    endpointEditor.Blur();
+    expect(secondSignal.aborted).toBe(true);
+    gate.resolve({
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body: jsonBytes({ output: { text: "ok" } }),
+    });
+    await flushMicrotasks(12);
+    root = h.render();
+    expect(findRow(root, "toas-transcription-connection").props.description).toBe(
+      "settings.connection.description"
+    );
+  });
+
+  test("aborts an in-flight Connection test when disposed", async () => {
+    const transport = createConnectionTransport(
+      (request, signal) =>
+        new Promise((_, reject) => {
+          signal.addEventListener("abort", () => {
+            const error = new Error("Request was cancelled");
+            error.category = "cancelled";
+            reject(error);
+          });
+        })
+    );
+    const h = await createPage({ transport });
+    const root = h.render();
+    findRow(root, "toas-transcription-connection").control.props.onPress();
+    await waitFor(() => transport.calls.length === 1);
+    const signal = transport.calls[0].signal;
+    h.page.dispose();
+    expect(signal.aborted).toBe(true);
+    await flushMicrotasks(12);
   });
 });
