@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/GNOME-49%20%2F%2050-4a86cf?style=flat-square&logo=gnome&logoColor=white" alt="GNOME Shell 49 and 50">
+  <img src="https://img.shields.io/badge/GNOME-49%20%2F%2050%20%2F%2051-4a86cf?style=flat-square&logo=gnome&logoColor=white" alt="GNOME Shell 49, 50, and 51">
   <img src="https://img.shields.io/badge/Wayland-native-8ec07c?style=flat-square" alt="Wayland native">
   <img src="https://img.shields.io/badge/license-MIT-f2c14e?style=flat-square" alt="MIT license">
 </p>
@@ -112,7 +112,7 @@ the result stays on the clipboard instead of being inserted into another window.
 | Component       | Target                             |
 | --------------- | ---------------------------------- |
 | Distribution    | Fedora                             |
-| Desktop shell   | GNOME Shell 49 / 50                |
+| Desktop shell   | GNOME Shell 49 / 50 / 51           |
 | Display server  | Wayland                            |
 | Audio capture   | `pw-record` from PipeWire          |
 | Transcription   | Qwen (recommended), Doubao, MiMo  |
@@ -126,7 +126,7 @@ The online installer downloads the current `main` snapshot from GitHub and runs 
 installer used by a local checkout:
 
 ```bash
-curl -fsSL https://toas.cc/install.sh | bash
+curl -fsSL https://toas.cc/install-gnome-extension.sh | bash
 ```
 
 Remove the extension with:
@@ -144,7 +144,7 @@ From the repository root:
 
 ```bash
 sudo dnf install pipewire-utils glib2
-./docs/install.sh
+./docs/install-gnome-extension.sh
 ```
 
 If GNOME does not immediately discover the extension, log out and back in, then run:

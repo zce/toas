@@ -568,6 +568,10 @@ kbd {
   border-bottom: 1px solid var(--line);
 }
 
+.steps.hosts-grid {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .steps article {
   min-height: 240px;
   padding: 28px 28px 28px 0;
@@ -692,6 +696,18 @@ kbd {
   color: var(--light-muted);
   font-size: 13px;
   text-align: right;
+}
+
+.preferences {
+  display: grid;
+  gap: 14px;
+}
+
+.preferences-caption {
+  margin: 0;
+  color: var(--light-muted);
+  font-size: 12px;
+  text-align: center;
 }
 
 .preferences-card {
@@ -923,6 +939,11 @@ kbd {
   color: var(--muted);
 }
 
+.install-commands {
+  display: grid;
+  gap: 16px;
+}
+
 .command-card {
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.13);
@@ -1111,7 +1132,8 @@ footer {
     gap: 36px;
   }
 
-  .steps {
+  .steps,
+  .steps.hosts-grid {
     grid-template-columns: 1fr;
   }
 

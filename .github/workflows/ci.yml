@@ -34,7 +34,7 @@ jobs:
             libglib2.0-bin
 
       - name: Check shell scripts
-        run: bash -n docs/install.sh docs/uninstall.sh
+        run: bash -n docs/install-gnome-extension.sh docs/install-plugin.sh docs/uninstall.sh
 
       - name: Run release checks
         working-directory: packages/gnome-extension

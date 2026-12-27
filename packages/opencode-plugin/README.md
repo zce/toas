@@ -19,7 +19,27 @@ restrict `os` in `plugin.toml`.
 
 ## Install
 
-Link or copy this folder into an OpenCode plugin directory, for example:
+### One-line install
+
+The online installer downloads the current `main` snapshot from GitHub and
+installs the plugin into `~/.config/opencode/plugins/toas` (or
+`$OPENCODE_CONFIG_DIR/plugins/toas`):
+
+```sh
+curl -fsSL https://toas.cc/install-plugin.sh | bash
+```
+
+The online installer needs `curl` and `tar`.
+
+### Local install
+
+From the repository root:
+
+```sh
+./docs/install-plugin.sh
+```
+
+For development, you can instead link or copy this folder directly:
 
 ```sh
 ln -s /path/to/toas/packages/opencode-plugin ~/.config/opencode/plugins/toas
@@ -29,6 +49,12 @@ Restart OpenCode. On first load, OpenCode asks whether to enable **Toas** and
 lists its `microphone`, `network`, and `secrets` capabilities. API keys are
 stored in the OS keychain through `Secrets`; they are never written into the
 plugin Store.
+
+Remove the installed plugin with:
+
+```sh
+rm -rf "${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}/plugins/toas"
+```
 
 ## Use
 
