@@ -12,7 +12,8 @@ import {
   MATRIX_FPS,
   MatrixHoverIntent,
   MatrixRenderer,
-  MatrixSignal
+  MatrixSignal,
+  processingPatternForState
 } from './matrix-hud.js'
 import { calculateOverlayPosition, selectMonitor } from './placement.js'
 
@@ -28,6 +29,9 @@ export class MatrixOverlayView {
     this._signal = new MatrixSignal()
     this._renderer = new MatrixRenderer()
     this._hover = 0
+    this._pointer = 0.5
+    this._press = 0
+    this._pressTarget = 0
     this._hoverIntent = new MatrixHoverIntent()
     this._timer = 0
     this._cancelRequested = false
@@ -77,6 +81,13 @@ export class MatrixOverlayView {
     })
     this._overlay.connect('clicked', () => {
       if (!this._hiding && this._isMatrixMode()) {
+        // A stationary click only arms the cancel glyph; the second click
+        // (or a hover followed by one click) cancels the live voice input.
+        if (!this._hoverIntent.active) {
+          this._hoverIntent.active = true
+          this._syncInteraction()
+          return
+        }
         this._cancelRequested = true
         this._onCancelRequested?.()
       }
@@ -84,22 +95,31 @@ export class MatrixOverlayView {
     this._overlay.connect('motion-event', (_actor, event) => {
       if (!this._hiding && this._isMatrixMode()) {
         const [x, y] = event.get_coords()
+        const actorX = this._overlay.get_transformed_position()[0]
+        this._pointer = Math.max(0, Math.min(1, (x - actorX) / Math.max(1, this._overlay.width)))
         const wasHovering = this._hoverIntent.active
         this._hoverIntent.move(x, y)
-        if (!St.Settings.get().enable_animations && this._hoverIntent.active !== wasHovering) {
-          this._hover = this._hoverIntent.active ? 1 : 0
-          this._matrix.queue_repaint()
-        }
+        if (this._hoverIntent.active !== wasHovering) this._syncInteraction()
       }
       return Clutter.EVENT_PROPAGATE
     })
     this._overlay.connect('leave-event', () => {
       const wasHovering = this._hoverIntent.active
       this._hoverIntent.reset()
-      if (!St.Settings.get().enable_animations && wasHovering) {
-        this._hover = 0
-        this._matrix.queue_repaint()
+      this._pressTarget = 0
+      if (wasHovering) this._syncInteraction()
+      return Clutter.EVENT_PROPAGATE
+    })
+    this._overlay.connect('button-press-event', () => {
+      if (!this._hiding && this._isMatrixMode()) {
+        this._pressTarget = 1
+        this._syncInteraction()
       }
+      return Clutter.EVENT_PROPAGATE
+    })
+    this._overlay.connect('button-release-event', () => {
+      this._pressTarget = 0
+      this._syncInteraction()
       return Clutter.EVENT_PROPAGATE
     })
 
@@ -119,14 +139,25 @@ export class MatrixOverlayView {
   }
 
   render(state, message = '') {
-    if (state === 'error') this._error.text = String(message || 'Voice input failed').trim()
+    if (state === 'error') {
+      this._error.text = String(message || 'Voice input failed').trim()
+      return
+    }
+    this._signal.setProcessingPattern(processingPatternForState(state))
+  }
+
+  _syncInteraction() {
+    if (St.Settings.get().enable_animations) return
+    const targetHover = !this._hiding && this._hoverIntent.active ? 1 : 0
+    this._hover = targetHover
+    this._press = this._pressTarget
+    this._matrix.queue_repaint()
   }
 
   setMode(mode) {
     const previousMode = this._mode
     this._mode = mode
     const animated = St.Settings.get().enable_animations
-    if (!animated) this._signal.processMix = mode === 'busy' ? 1 : 0
 
     const matrixVisible = this._isMatrixMode()
     this._matrix.visible = matrixVisible
@@ -164,6 +195,9 @@ export class MatrixOverlayView {
     this._renderer.reset()
     this._cancelRequested = false
     this._hover = 0
+    this._pointer = 0.5
+    this._press = 0
+    this._pressTarget = 0
     this._hoverIntent.reset()
     this._matrix.queue_repaint()
   }
@@ -171,10 +205,6 @@ export class MatrixOverlayView {
   setLevel(rms) {
     if (this._mode !== 'recording') return
     this._signal.pushRms(rms)
-    if (!St.Settings.get().enable_animations) {
-      this._signal.voice = this._signal.goal
-      this._matrix.queue_repaint()
-    }
   }
 
   show() {
@@ -184,9 +214,13 @@ export class MatrixOverlayView {
       const [x, y] = global.get_pointer()
       this._hoverIntent.reset(x, y)
       this._hover = 0
+      this._pointer = 0.5
+      this._press = 0
+      this._pressTarget = 0
     }
     this._hiding = false
     this._exitProgress = 0
+    this._cancelRequested = false
     this._overlay.remove_all_transitions()
     this._setCompositingHeld(true)
     this._reposition()
@@ -226,6 +260,7 @@ export class MatrixOverlayView {
     this._hiding = true
     this._overlay.reactive = false
     this._hoverIntent.reset()
+    this._pressTarget = 0
     this._overlay.remove_all_transitions()
     this._matrix.remove_all_transitions()
 
@@ -257,6 +292,9 @@ export class MatrixOverlayView {
     this._overlay.hide()
     this._mode = 'hidden'
     this._hover = 0
+    this._pointer = 0.5
+    this._press = 0
+    this._pressTarget = 0
     this._hoverIntent.reset()
     this._cancelRequested = false
     this._exitProgress = 0
@@ -281,22 +319,30 @@ export class MatrixOverlayView {
   }
 
   _startAnimation() {
-    if (this._timer || !St.Settings.get().enable_animations) return
+    if (this._timer) return
     let previous = GLib.get_monotonic_time()
     this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, Math.round(1000 / MATRIX_FPS), () => {
       if (this._destroyed || !this._overlay.visible || !this._isMatrixMode()) {
         this._timer = 0
         return GLib.SOURCE_REMOVE
       }
+      const animated = St.Settings.get().enable_animations
       const now = GLib.get_monotonic_time()
       const dt = Math.min(0.1, (now - previous) / 1000000)
       previous = now
-      this._signal.advance(dt, this._mode)
+      this._signal.advance(dt, this._mode, !animated)
       if (this._hiding) {
         this._exitProgress = Math.min(1, (now - this._exitStarted) / (this._exitDuration * 1000))
       }
       const targetHover = !this._hiding && this._hoverIntent.active ? 1 : 0
-      this._hover += (targetHover - this._hover) * (1 - Math.exp(-dt / 0.105))
+      const targetPress = !this._hiding && this._pressTarget ? 1 : 0
+      if (animated) {
+        this._hover += (targetHover - this._hover) * (1 - Math.exp(-dt / 0.105))
+        this._press += (targetPress - this._press) * (1 - Math.exp(-dt / 0.07))
+      } else {
+        this._hover = targetHover
+        this._press = targetPress
+      }
       this._matrix.queue_repaint()
       return GLib.SOURCE_CONTINUE
     })
@@ -314,7 +360,11 @@ export class MatrixOverlayView {
     const cr = area.get_context()
     try {
       const [w, h] = area.get_surface_size()
-      this._renderer.paintSurface(cr, w, h, this._signal, this._hover, this._exitProgress)
+      this._renderer.paintSurface(cr, w, h, this._signal, this._hover, this._exitProgress, {
+        pointer: this._pointer,
+        press: this._press,
+        cancel: this._cancelRequested
+      })
     } finally {
       cr.$dispose()
     }

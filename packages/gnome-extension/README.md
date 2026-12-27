@@ -261,7 +261,8 @@ desktop notification with a next action.
 
 If Refine fails, behavior follows the configured **If refine fails** policy.
 
-Hovering and clicking the overlay capsule cancels a live voice input.
+Hovering and clicking the overlay capsule cancels a live voice input. A stationary
+click first reveals the CANCEL glyph, and a second click cancels.
 
 If the original target window is unavailable or focus changes during processing,
 the result stays on the clipboard with a notice.

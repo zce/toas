@@ -28,6 +28,14 @@ _Avoid_: Processing instructions, built-in output mode
 An optional enhancement of a voice input's primary processing that applies Instructions to produce the desired text. It is part of voice processing, not an independent operation.
 _Avoid_: Independent operation, standalone workflow
 
+**Processing stage**:
+One observable step of a voice input after recording finishes: Transcribing, optional Refining, and text delivery as Inserting or Copying. Host state names use these stage names directly.
+_Avoid_: Processing pattern, Flow, Pulse, Sweep (as stage names)
+
+**Processing pattern**:
+The visual motion assigned to a Processing stage by the HUD: Flow for Transcribing, Pulse for Refining, and Sweep for Inserting or Copying. Patterns are presentation details, not product stages or host states.
+_Avoid_: Processing stage, host state
+
 **Your words**:
 The friendly user-facing label for saved voice-input results.
 _Avoid_: Recent voice inputs, session history
