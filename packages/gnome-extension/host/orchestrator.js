@@ -198,6 +198,7 @@ export class ToasOrchestrator {
     this._run = run
     this._overlay.setMonitor(null)
     this._overlay.setPrivate(false)
+    this._overlay.resetLevels()
     this._transition('transcribing')
 
     try {

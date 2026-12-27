@@ -24,9 +24,10 @@
   background-color: st-lighten(#ee3d5c, 8%);
 }
 
+/* Lightened from the HUD's private violet (#ae94ff) for legibility on the panel. */
 .toas-status-icon.toas-private,
 .panel-button.toas-private {
-  color: st-lighten(-st-accent-color, 0.4);
+  color: #c7b4ff;
 }
 
 /* --- History menu (ui/indicator.js) ----------------------------------------- */
@@ -87,12 +88,21 @@
   box-shadow: 0 5px 60px 9px rgba(67, 101, 224, 0.12);
 }
 
+.toas-matrix-glow.toas-matrix-private {
+  box-shadow: 0 5px 60px 9px rgba(146, 112, 255, 0.16);
+}
+
 .toas-matrix-overlay {
   font-family: 'Maple Mono', sans-serif;
   border: 1px solid rgba(255, 255, 255, 0.04);
   border-radius: 99px;
   background-color: rgba(52, 52, 58, 0.98);
   box-shadow: 0 3px 14px rgba(3, 7, 17, 0.74);
+}
+
+.toas-matrix-overlay.toas-matrix-private {
+  border-color: rgba(196, 178, 255, 0.14);
+  background-color: rgba(50, 49, 60, 0.98);
 }
 
 .toas-matrix-error-label {

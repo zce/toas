@@ -74,6 +74,10 @@ attempts, which are not retained for retry while Private mode is on.
 
 Private mode stays enabled until you turn it off. Existing history remains available.
 
+When Private mode is on, the top-bar microphone icon shifts to a matching light violet.
+While a private voice input is active, the HUD uses a violet palette and glow instead of
+the usual blue/cyan to mark the private run; the amber CANCEL interaction is unchanged.
+
 Private mode changes only what `toas` keeps on your disk. It does not change what is
 uploaded.
 
@@ -261,7 +265,8 @@ desktop notification with a next action.
 
 If Refine fails, behavior follows the configured **If refine fails** policy.
 
-Hovering and clicking the overlay capsule cancels a live voice input.
+Hovering and clicking the overlay capsule cancels a live voice input. A stationary
+click first reveals the CANCEL glyph, and a second click cancels.
 
 If the original target window is unavailable or focus changes during processing,
 the result stays on the clipboard with a notice.

@@ -32,9 +32,9 @@ export default class ToasExtension extends Extension {
         onClearHistory: () => this._confirmDialog?.open(global.get_current_time()),
         onOpenPreferences: () => this._openPreferences(),
         onListHistory: () => this._history.list({ limit: 30 }),
-        onCopySession: entry => this._copySession(entry, notifier),
-        onRetrySession: entry => this._retrySession(entry, notifier),
-        onCanRetrySession: entry => this._history.resolveAudio(entry).available
+        onCopyEntry: entry => this._copyEntry(entry, notifier),
+        onRetryEntry: entry => this._retryEntry(entry, notifier),
+        onCanRetryEntry: entry => this._history.resolveAudio(entry).available
       })
       this._signalIds.push(this._settings.connect('changed::private-mode', () =>
         this._indicator?.setPrivateMode(this._settings.get_boolean('private-mode'))
@@ -61,7 +61,7 @@ export default class ToasExtension extends Extension {
         cues: this._earcons,
         onStateChanged: (state, message) => this._indicator?.render(state, message)
       })
-      this._overlay.setOnCancelRequested?.(() => this._orchestrator?.cancel())
+      this._overlay.setOnCancelRequested(() => this._orchestrator?.cancel())
 
       this._onboarding = new OnboardingManager({
         settings: this._settings,
@@ -144,7 +144,7 @@ export default class ToasExtension extends Extension {
     Main.notify(cleared > 0 ? `Cleared ${cleared} item${cleared === 1 ? '' : 's'}` : 'History is already empty')
   }
 
-  _copySession(entry, notifier) {
+  _copyEntry(entry, notifier) {
     const text = extractText(entry)
     if (!text) return
     this._historyClipboard?.set_text(St.ClipboardType.CLIPBOARD, text)
@@ -152,7 +152,7 @@ export default class ToasExtension extends Extension {
     this._indicator?.menu.close()
   }
 
-  async _retrySession(entry, notifier) {
+  async _retryEntry(entry, notifier) {
     this._indicator?.menu.close()
     notifier.notify('Trying again', 'Processing the retained recording again.')
     const updated = await this._orchestrator?.retry(entry)

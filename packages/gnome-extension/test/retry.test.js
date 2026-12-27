@@ -60,6 +60,7 @@ test('retry processes retained audio and updates the entry in place without reco
   expectEqual(core.calls.length, 1)
   expectEqual(output.writes, [])
   expectEqual(overlay.monitors, [null])
+  expectEqual(overlay.resets, 1)
   expectEqual(updated.id, entry.id)
   expectEqual(updated.status, 'ok')
   expectEqual(updated.text, 'retried text')

@@ -15,7 +15,7 @@ export class ToasIndicator extends PanelMenu.Button {
     GObject.registerClass(this)
   }
 
-  constructor({ onToggle, onClearHistory, onOpenPreferences, onListHistory, onCopySession, onRetrySession, onCanRetrySession }) {
+  constructor({ onToggle, onClearHistory, onOpenPreferences, onListHistory, onCopyEntry, onRetryEntry, onCanRetryEntry }) {
     super(0.5, 'toas')
     this.name = 'toas-indicator'
     this.menu.actor.name = 'toas-menu'
@@ -25,9 +25,9 @@ export class ToasIndicator extends PanelMenu.Button {
     this._onClearHistory = onClearHistory
     this._onOpenPreferences = onOpenPreferences
     this._onListHistory = onListHistory
-    this._onCopySession = onCopySession
-    this._onRetrySession = onRetrySession
-    this._onCanRetrySession = onCanRetrySession
+    this._onCopyEntry = onCopyEntry
+    this._onRetryEntry = onRetryEntry
+    this._onCanRetryEntry = onCanRetryEntry
     this._privateMode = false
     this._recording = false
 
@@ -171,17 +171,17 @@ export class ToasIndicator extends PanelMenu.Button {
       }))
       item.add_child(textColumn)
 
-      if (entry.status === 'error' && this._onCanRetrySession?.(entry)) {
-        item.add_child(historyActionButton('view-refresh-symbolic', 'Try again', () => this._onRetrySession?.(entry)))
+      if (entry.status === 'error' && this._onCanRetryEntry?.(entry)) {
+        item.add_child(historyActionButton('view-refresh-symbolic', 'Try again', () => this._onRetryEntry?.(entry)))
       }
-      item.add_child(historyActionButton('edit-copy-symbolic', 'Copy text', () => this._onCopySession?.(entry)))
+      item.add_child(historyActionButton('edit-copy-symbolic', 'Copy text', () => this._onCopyEntry?.(entry)))
       this._historySection.addMenuItem(item)
     }
   }
 
   destroy() {
     this._onToggle = this._onClearHistory = this._onOpenPreferences = this._onListHistory = null
-    this._onCopySession = this._onRetrySession = this._onCanRetrySession = null
+    this._onCopyEntry = this._onRetryEntry = this._onCanRetryEntry = null
     super.destroy()
   }
 }
