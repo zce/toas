@@ -22,7 +22,7 @@ record → transcribe → optional refine → insert
 
 | Host | Where it lives | Highlights |
 | --- | --- | --- |
-| **GNOME extension** | GNOME Shell top bar with a global push-to-talk shortcut | Matrix HUD, top-bar indicator, local History, Private mode, focused-app insertion, Connection tests |
+| **GNOME extension** | GNOME Shell top bar with a global push-to-talk shortcut | On-screen voice overlay, top-bar indicator, local History, Private mode, focused-app insertion, Connection tests |
 | **OpenCode plugin** | OpenCode Desktop composer toolbar and palette commands | Composer microphone slot, caret/selection insertion, OS keychain API keys, Connection tests, standalone with no GNOME or `process` dependency |
 
 Both hosts share the same processing core, provider contracts, Context

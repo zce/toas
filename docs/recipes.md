@@ -196,7 +196,7 @@ Common project terms:
 - Context
 - Provider
 - Processor
-- Matrix HUD
+- voice overlay
 - GNOME Shell
 - GJS
 - PipeWire

@@ -1,5 +1,5 @@
-// A self-contained, microphone-free preview of the Toas Matrix HUD.
-// HUD sizing and signal geometry mirror packages/gnome-extension/ui/matrix-hud.js.
+// A self-contained, microphone-free preview of the Toas voice overlay.
+// Overlay sizing and signal geometry mirror packages/gnome-extension/ui/matrix-hud.js.
 (() => {
   const root = document.querySelector('[data-interactive-demo]')
   if (!root) return

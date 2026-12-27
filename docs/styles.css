@@ -509,7 +509,6 @@ h3 {
   line-height: 1.6;
 }
 
-.hero-product .demo-caption strong { color: #c3dad3; font-weight: 600; }
 
 @keyframes demoCaret { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
 
