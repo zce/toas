@@ -81,7 +81,7 @@ semantics, Refine behavior, and error handling.
 ### GNOME extension
 
 ```bash
-curl -fsSL https://toas.cc/install-gnome-extension.sh | bash
+curl -fsSL https://toas.cc/gnome-extension/install.sh | bash
 ```
 
 Requires Fedora, GNOME Shell 49 / 50 / 51, Wayland, PipeWire (`pw-record`),
@@ -92,13 +92,19 @@ installing, open Preferences to choose a provider and add its API key:
 gnome-extensions prefs toas@zce.me
 ```
 
+Uninstall with:
+
+```bash
+curl -fsSL https://toas.cc/gnome-extension/uninstall.sh | bash
+```
+
 See the [GNOME extension README](packages/gnome-extension/README.md) for
 private mode, History, shortcuts, output behavior, and provider details.
 
 ### OpenCode plugin
 
 ```bash
-curl -fsSL https://toas.cc/install-plugin.sh | bash
+curl -fsSL https://toas.cc/opencode-plugin/install.sh | bash
 ```
 
 Requires OpenCode Desktop with plugin contract 1.22 or newer. The installer
@@ -107,14 +113,20 @@ places the plugin in `~/.config/opencode/plugins/toas` (or
 OpenCode, enable **Toas**, then open **Settings > Toas** to configure
 transcription, Context, Refine, and Recording.
 
+Uninstall with:
+
+```bash
+curl -fsSL https://toas.cc/opencode-plugin/uninstall.sh | bash
+```
+
 See the [OpenCode plugin README](packages/opencode-plugin/README.md) for
 commands, settings, Context extension points, and boundaries.
 
 ### Local install from a checkout
 
 ```bash
-./docs/install-gnome-extension.sh
-./docs/install-plugin.sh
+./docs/gnome-extension/install.sh
+./docs/opencode-plugin/install.sh
 ```
 
 Both installers detect a local checkout and install from its `packages/`

@@ -41,7 +41,7 @@ SOURCE_ROOT=""
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
 if [[ -n "$SCRIPT_PATH" && -f "$SCRIPT_PATH" ]]; then
   SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
-  CANDIDATE="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+  CANDIDATE="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
   if [[ -d "$CANDIDATE/packages/gnome-extension" && -d "$CANDIDATE/packages/core" ]]; then
     SOURCE_ROOT="$CANDIDATE"
   fi

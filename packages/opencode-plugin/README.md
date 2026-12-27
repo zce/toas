@@ -26,7 +26,7 @@ installs the plugin into `~/.config/opencode/plugins/toas` (or
 `$OPENCODE_CONFIG_DIR/plugins/toas`):
 
 ```sh
-curl -fsSL https://toas.cc/install-plugin.sh | bash
+curl -fsSL https://toas.cc/opencode-plugin/install.sh | bash
 ```
 
 The online installer needs `curl` and `tar`.
@@ -36,7 +36,7 @@ The online installer needs `curl` and `tar`.
 From the repository root:
 
 ```sh
-./docs/install-plugin.sh
+./docs/opencode-plugin/install.sh
 ```
 
 For development, you can instead link or copy this folder directly:
@@ -50,11 +50,14 @@ lists its `microphone`, `network`, and `secrets` capabilities. API keys are
 stored in the OS keychain through `Secrets`; they are never written into the
 plugin Store.
 
-Remove the installed plugin with:
+Uninstall with:
 
 ```sh
-rm -rf "${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}/plugins/toas"
+curl -fsSL https://toas.cc/opencode-plugin/uninstall.sh | bash
 ```
+
+Plugin settings stored in OpenCode and API keys stored in the OS keychain are
+left untouched; clear them separately if desired.
 
 ## Use
 

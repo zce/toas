@@ -126,13 +126,13 @@ The online installer downloads the current `main` snapshot from GitHub and runs 
 installer used by a local checkout:
 
 ```bash
-curl -fsSL https://toas.cc/install-gnome-extension.sh | bash
+curl -fsSL https://toas.cc/gnome-extension/install.sh | bash
 ```
 
 Remove the extension with:
 
 ```bash
-curl -fsSL https://toas.cc/uninstall.sh | bash
+curl -fsSL https://toas.cc/gnome-extension/uninstall.sh | bash
 ```
 
 The online installer needs `curl` and `tar`. The extension installer checks for
@@ -144,7 +144,7 @@ From the repository root:
 
 ```bash
 sudo dnf install pipewire-utils glib2
-./docs/install-gnome-extension.sh
+./docs/gnome-extension/install.sh
 ```
 
 If GNOME does not immediately discover the extension, log out and back in, then run:

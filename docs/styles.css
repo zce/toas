@@ -1010,6 +1010,16 @@ pre code {
   color: var(--text);
 }
 
+.command-card p {
+  overflow-wrap: anywhere;
+}
+
+.command-remove {
+  display: block;
+  margin-top: 6px;
+  color: #91a4a5;
+}
+
 footer {
   border-top: 1px solid var(--line);
   background: #0b1117;
