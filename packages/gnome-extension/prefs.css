@@ -1,5 +1,10 @@
 /* GTK4/libadwaita styles for the extension Preferences process. */
 
+/* Libadwaita only dims entry > text > placeholder, not Adw.EntryRow. */
+.toas-entry-row text > placeholder {
+  opacity: var(--dim-opacity);
+}
+
 /* Multiline editors use the row as their visual surface. */
 .toas-multiline-row textview,
 .toas-multiline-row textview text,

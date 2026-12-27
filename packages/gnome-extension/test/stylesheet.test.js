@@ -73,6 +73,8 @@ test('every prefs.css class is referenced by Preferences code', () => {
   expectEqual(dead.sort().join(','), '', `unused classes: ${dead.join(', ')}`)
   // Non-text rows must not steal accent title color on initial page focus.
   expectEqual(/row\.(?:combo|spin|switch):focus-within/.test(css), false)
+  // EntryRow placeholders are not dimmed by libadwaita's entry > text > placeholder rule.
+  expectEqual(/\.toas-entry-row\s+text\s*>\s*placeholder\s*\{[^}]*opacity:\s*var\(--dim-opacity\);/.test(css), true)
 })
 
 test('matrix capsule keeps the compact circular profile in error state', () => {

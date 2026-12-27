@@ -5,9 +5,12 @@ import Gdk from 'gi://Gdk'
 import Gio from 'gi://Gio'
 import GLib from 'gi://GLib'
 import Gtk from 'gi://Gtk'
+import Pango from 'gi://Pango'
 
 import { activeEnvVar } from '../../host/config.js'
 import { envPlaceholder } from './model.js'
+
+const DEFAULT_ENTRY_PLACEHOLDER_YALIGN = 0.79
 
 const BARE_MODIFIERS = new Set([
   Gdk.KEY_Shift_L, Gdk.KEY_Shift_R, Gdk.KEY_Control_L, Gdk.KEY_Control_R,
@@ -15,16 +18,74 @@ const BARE_MODIFIERS = new Set([
   Gdk.KEY_Meta_L, Gdk.KEY_Meta_R
 ])
 
+function findPlaceholderLabel(delegate) {
+  for (let child = delegate.get_first_child(); child; child = child.get_next_sibling()) {
+    if (child.get_css_name?.() === 'placeholder') return child
+  }
+  return null
+}
+
+// GtkText allocates its internal placeholder label vertically centered without
+// inheriting AdwEntryRow's lower text baseline, so it collides with the
+// floated title unless yalign is aligned to GtkText's allocated baseline.
+function alignPlaceholder(delegate) {
+  const label = findPlaceholderLabel(delegate)
+  if (!label || !('yalign' in label)) return false
+
+  const textBaseline = delegate.get_allocated_baseline()
+  const height = delegate.get_height()
+  const layout = label.get_layout?.()
+  if (textBaseline <= 0 || height <= 0 || !layout) {
+    label.yalign = DEFAULT_ENTRY_PLACEHOLDER_YALIGN
+    return false
+  }
+
+  const [, logical] = layout.get_pixel_extents()
+  const labelBaseline = layout.get_baseline() / Pango.SCALE
+  const slack = height - logical.height
+  if (slack <= 0) return false
+
+  const target = Math.max(0, Math.min(1, (textBaseline - labelBaseline + 0.5) / slack))
+  if (Math.abs(label.yalign - target) > 0.001) {
+    label.yalign = target
+  }
+  return true
+}
+
 // Displays placeholder text on the underlying Gtk.Text only while focused so
 // it never overlaps Adw.EntryRow's unfocused floating title.
 function attachFocusPlaceholder(row, getPlaceholder) {
+  row.add_css_class('toas-entry-row')
   const delegate = row.get_delegate?.()
   if (!delegate || !('placeholder_text' in delegate)) return () => {}
 
+  let tickId = 0
+  const cancelAlign = () => {
+    if (!tickId) return
+    delegate.remove_tick_callback(tickId)
+    tickId = 0
+  }
+  const scheduleAlign = () => {
+    if (alignPlaceholder(delegate) || tickId) return
+    tickId = delegate.add_tick_callback(() => {
+      if (!delegate.placeholder_text || alignPlaceholder(delegate)) {
+        tickId = 0
+        return GLib.SOURCE_REMOVE
+      }
+      return GLib.SOURCE_CONTINUE
+    })
+  }
+
   const sync = () => {
-    delegate.placeholder_text = delegate.has_focus ? String(getPlaceholder() ?? '') : ''
+    const next = delegate.has_focus ? String(getPlaceholder() ?? '') : ''
+    delegate.placeholder_text = next
+    if (next) scheduleAlign()
+    else cancelAlign()
   }
   delegate.connect('notify::has-focus', sync)
+  delegate.connect('map', () => {
+    if (delegate.placeholder_text) scheduleAlign()
+  })
   sync()
   return sync
 }
