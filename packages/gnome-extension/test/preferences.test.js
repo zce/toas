@@ -5,6 +5,7 @@ import GLib from 'gi://GLib'
 import { providers as registry } from '../core/providers/registry.js'
 import { secretKey } from '../core/process.js'
 import { normalizeProcessingConfig, toCoreConfig } from '../host/config.js'
+import { HUD_THEMES, getHudTheme } from '../ui/hud/engine.js'
 import {
   buildOptimizationPrompt,
   CONTEXT_PLACEHOLDER,
@@ -223,6 +224,49 @@ test('Adw.PreferencesGroup titles avoid unescaped Pango ampersands', () => {
     const title = match[1]
     expectEqual(/&(?!amp;|lt;|gt;|quot;|apos;)/.test(title), false, `Unescaped & in PreferencesGroup title "${title}"`)
   }
+})
+
+test('hud-theme schema defaults to braid and Preferences derives selector options from all themes', () => {
+  const [, schemaBytes] = GLib.file_get_contents(`${GLib.get_current_dir()}/schemas/org.gnome.shell.extensions.toas.gschema.xml`)
+  const schema = new TextDecoder().decode(schemaBytes)
+  const key = schema.match(/<key name="hud-theme"[^>]*>[\s\S]*?<\/key>/)?.[0] ?? ''
+  expectTruthy(key.includes('type="s"'), 'hud-theme must be a plain string key')
+  expectTruthy(key.includes("<default>'braid'</default>"))
+  expectTruthy(key.includes('<summary>HUD theme</summary>'))
+  expectTruthy(key.includes('Visual theme used by the voice HUD across recording, processing and exit states'))
+
+  for (const theme of HUD_THEMES) {
+    expectTruthy(typeof theme.id === 'string' && theme.id.length > 0)
+    expectTruthy(typeof theme.label === 'string' && theme.label.length > 0)
+    expectTruthy(typeof theme.description === 'string' && theme.description.length > 0)
+    expectEqual(getHudTheme(theme.id).id, theme.id)
+  }
+  expectEqual(getHudTheme('ribbon').label, 'Ribbon')
+  expectEqual(getHudTheme('removed-theme').id, 'braid')
+
+  const store = { 'hud-theme': 'ribbon' }
+  const settings = {
+    get_string: key => store[key] ?? '',
+    set_string: (key, value) => { store[key] = value }
+  }
+  expectEqual(getHudTheme(settings.get_string('hud-theme')).label, 'Ribbon')
+  settings.set_string('hud-theme', 'reel')
+  expectEqual(getHudTheme(settings.get_string('hud-theme')).id, 'reel')
+  settings.set_string('hud-theme', 'removed-theme')
+  expectEqual(getHudTheme(settings.get_string('hud-theme')).id, 'braid')
+
+  const pagesPath = `${GLib.get_current_dir()}/ui/prefs/pages.js`
+  const [, pageBytes] = GLib.file_get_contents(pagesPath)
+  const source = new TextDecoder().decode(pageBytes)
+  expectTruthy(source.includes("from '../hud/engine.js'"))
+  expectTruthy(source.includes("title: 'HUD theme'"))
+  expectTruthy(source.includes("new Adw.PreferencesGroup({ title: 'Appearance' })"))
+  expectEqual(source.includes("new Adw.PreferencesGroup({ title: 'HUD' })"), false)
+  expectTruthy(source.includes('addAll(page, [recordingGroup, outputGroup, historyGroup, topBarGroup, appearanceGroup, feedbackGroup])'))
+  expectTruthy(source.includes('options: HUD_THEMES.map(theme => ({ value: theme.id, label: theme.label }))'))
+  expectTruthy(source.includes('subtitle: selectedTheme.description'))
+  expectTruthy(source.includes("settings.set_string('hud-theme', value)"))
+  expectTruthy(source.includes("getHudTheme(settings.get_string('hud-theme'))"))
 })
 
 await run()

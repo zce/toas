@@ -20,6 +20,7 @@ import {
 } from '../../host/config.js'
 import { DEFAULT_END_CUE, DEFAULT_START_CUE } from '../../host/earcon-synthesis.js'
 import { readRecentHistory } from '../../host/history.js'
+import { HUD_THEMES, getHudTheme } from '../hud/engine.js'
 import {
   AUDIO_QUALITY_OPTIONS,
   buildOptimizationPrompt,
@@ -78,21 +79,13 @@ export function buildGeneralPage(settings) {
   settings.bind('auto-paste', restoreClipboard, 'visible', Gio.SettingsBindFlags.GET)
   addAll(outputGroup, [autoInsert, restoreClipboard])
 
-  const feedbackGroup = new Adw.PreferencesGroup({ title: 'Feedback' })
-  const cueValues = new Set(CUE_OPTIONS.map(option => option.value))
-  const soundRow = (kind, title, fallback) => {
-    const key = `sound-${kind}-style`
-    const stored = settings.get_string(key)
-    return buildComboRow({
-      title,
-      options: CUE_OPTIONS,
-      selectedValue: cueValues.has(stored) ? stored : fallback,
-      onSelected: value => settings.set_string(key, value)
-    })
-  }
-  addAll(feedbackGroup, [
-    soundRow('start', 'Start sound', DEFAULT_START_CUE),
-    soundRow('end', 'Stop sound', DEFAULT_END_CUE)
+  const historyGroup = new Adw.PreferencesGroup({ title: 'Local History' })
+  const privateModeRow = new Adw.SwitchRow({ title: 'Private mode', subtitle: 'Pause saving new history and recordings; uploads unchanged.' })
+  settings.bind('private-mode', privateModeRow, 'active', Gio.SettingsBindFlags.DEFAULT)
+  addAll(historyGroup, [
+    privateModeRow,
+    buildSpinRow(settings, { key: 'history-limit', title: 'History entries', subtitle: 'Entries kept on this device.', lower: 1, upper: 1000, step: 1, page: 10 }),
+    buildSpinRow(settings, { key: 'recording-limit', title: 'Saved recordings', subtitle: 'Audio kept for retries; 0 saves none.', lower: 0, upper: 1000, step: 1, page: 10 })
   ])
 
   const topBarGroup = new Adw.PreferencesGroup({ title: 'Top Bar' })
@@ -112,16 +105,38 @@ export function buildGeneralPage(settings) {
     buildSpinRow(settings, { key: 'panel-index', title: 'Slot index', subtitle: 'Zero-based; -1 appends.', lower: -1, upper: 99, step: 1, page: 1, signed: true })
   ])
 
-  const historyGroup = new Adw.PreferencesGroup({ title: 'Local History' })
-  const privateModeRow = new Adw.SwitchRow({ title: 'Private mode', subtitle: 'Pause saving new history and recordings; uploads unchanged.' })
-  settings.bind('private-mode', privateModeRow, 'active', Gio.SettingsBindFlags.DEFAULT)
-  addAll(historyGroup, [
-    privateModeRow,
-    buildSpinRow(settings, { key: 'history-limit', title: 'History entries', subtitle: 'Entries kept on this device.', lower: 1, upper: 1000, step: 1, page: 10 }),
-    buildSpinRow(settings, { key: 'recording-limit', title: 'Saved recordings', subtitle: 'Audio kept for retries; 0 saves none.', lower: 0, upper: 1000, step: 1, page: 10 })
+  const appearanceGroup = new Adw.PreferencesGroup({ title: 'Appearance' })
+  const selectedTheme = getHudTheme(settings.get_string('hud-theme'))
+  const hudThemeRow = buildComboRow({
+    title: 'HUD theme',
+    subtitle: selectedTheme.description,
+    options: HUD_THEMES.map(theme => ({ value: theme.id, label: theme.label })),
+    selectedValue: selectedTheme.id,
+    onSelected: value => {
+      settings.set_string('hud-theme', value)
+      hudThemeRow.subtitle = getHudTheme(value).description
+    }
+  })
+  addAll(appearanceGroup, [hudThemeRow])
+
+  const feedbackGroup = new Adw.PreferencesGroup({ title: 'Feedback' })
+  const cueValues = new Set(CUE_OPTIONS.map(option => option.value))
+  const soundRow = (kind, title, fallback) => {
+    const key = `sound-${kind}-style`
+    const stored = settings.get_string(key)
+    return buildComboRow({
+      title,
+      options: CUE_OPTIONS,
+      selectedValue: cueValues.has(stored) ? stored : fallback,
+      onSelected: value => settings.set_string(key, value)
+    })
+  }
+  addAll(feedbackGroup, [
+    soundRow('start', 'Start sound', DEFAULT_START_CUE),
+    soundRow('end', 'Stop sound', DEFAULT_END_CUE)
   ])
 
-  addAll(page, [recordingGroup, outputGroup, feedbackGroup, topBarGroup, historyGroup])
+  addAll(page, [recordingGroup, outputGroup, historyGroup, topBarGroup, appearanceGroup, feedbackGroup])
   return page
 }
 

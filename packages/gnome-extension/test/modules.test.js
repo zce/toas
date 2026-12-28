@@ -4,7 +4,7 @@ import Gio from 'gi://Gio'
 import GLib from 'gi://GLib'
 import System from 'system'
 
-const SHELL_ONLY = new Set(['host/input.js', 'host/output.js', 'ui/dialog.js', 'ui/indicator.js', 'ui/matrix-overlay.js'])
+const SHELL_ONLY = new Set(['host/input.js', 'host/output.js', 'ui/dialog.js', 'ui/indicator.js', 'ui/hud/overlay.js'])
 const PREFS_ONLY = new Set(['ui/prefs/pages.js', 'ui/prefs/widgets.js'])
 
 function listModules(directory, prefix = '') {

@@ -1,19 +1,46 @@
-// Dot-matrix voice HUD simulation and Cairo renderer.
-// The signal and dot-field model follow Hex's Dot scope: a braided pair of
-// oscilloscope traces, automatic voice level, phosphor persistence, and
-// stage-specific processing light. The drawing stays in toas's blue/cyan
-// dot-matrix capsule, with amber cancel and a violet private palette.
+// Dot voice HUD simulation, shared renderer core, and theme registry.
+// The signal and dot-field model follow Hex's Dot scope: automatic voice level,
+// phosphor persistence, and stage-specific processing light. Shared drawing
+// stays in toas's blue/cyan HUD capsule, with amber cancel and a violet private
+// palette; visual themes fill the dot field for each stage.
+
+import braidTheme from './theme-braid.js'
+import ribbonTheme from './theme-ribbon.js'
+import bloomTheme from './theme-bloom.js'
+import reelTheme from './theme-reel.js'
 
 export const RECORD_WIDTH = 164
 export const PROCESS_WIDTH = 136
-export const MATRIX_HEIGHT = 40
-export const MATRIX_STEP = 3.5
-export const MATRIX_FPS = 30
+export const HUD_DESIGN_HEIGHT = 40
+export const HUD_DOT_PITCH = 3.5
+export const HUD_FPS = 30
 
 export const HUD_HEIGHT = 36
-export const HUD_RECORD_WIDTH = Math.round(RECORD_WIDTH * HUD_HEIGHT / MATRIX_HEIGHT)
-export const HUD_PROCESS_WIDTH = Math.round(PROCESS_WIDTH * HUD_HEIGHT / MATRIX_HEIGHT)
-export const HUD_EXIT_WIDTH = Math.round(46 * HUD_HEIGHT / MATRIX_HEIGHT)
+export const HUD_RECORD_WIDTH = Math.round(RECORD_WIDTH * HUD_HEIGHT / HUD_DESIGN_HEIGHT)
+export const HUD_PROCESS_WIDTH = Math.round(PROCESS_WIDTH * HUD_HEIGHT / HUD_DESIGN_HEIGHT)
+export const HUD_EXIT_WIDTH = Math.round(46 * HUD_HEIGHT / HUD_DESIGN_HEIGHT)
+
+export const HUD_THEMES = [braidTheme, ribbonTheme, bloomTheme, reelTheme]
+export const DEFAULT_HUD_THEME = 'braid'
+
+const DEFAULT_THEME = HUD_THEMES.find(theme => theme.id === DEFAULT_HUD_THEME) ?? HUD_THEMES[0]
+
+export function getHudTheme(id) {
+  for (const theme of HUD_THEMES) {
+    if (theme.id === id) return theme
+  }
+  return DEFAULT_THEME
+}
+
+export const HUD_TIMING = Object.freeze({
+  enterMs: 370,
+  processResizeMs: 260,
+  completeMs: 400,
+  cancelMs: 230,
+  quickExitMs: 180,
+  errorAutoHideMs: 2400,
+  reducedRepaintMs: 120
+})
 
 const ROWS = 11
 const TAU = Math.PI * 2
@@ -44,6 +71,7 @@ const FLOW_SPACING_PX = FLOW_SPACING * PROCESS_WIDTH
 const FLOW_SPEED = FLOW_SPACING_PX / WORK_PERIOD
 const FLOW_TURN_HZ = FLOW_SPEED * 1.6 / Math.max(1, PROCESS_WIDTH)
 const PULSE_SPEED = (PROCESS_WIDTH / 2 + 12) / (1.4 * WORK_PERIOD)
+const REDUCED_PATTERN_TIME = 0.3
 
 const RECORD_BASE = [135 / 255, 192 / 255, 1]
 const RECORD_CORE = [229 / 255, 242 / 255, 1]
@@ -66,6 +94,10 @@ const smooth = x => {
 const smoothstep = (a, b, x) => smooth((x - a) / (b - a))
 const bump = (d, w) => Math.exp(-(d / w) * (d / w))
 const passPosition = p => 0.5 - 0.5 * Math.cos(Math.PI * clamp(p))
+const triangleWave = phase => {
+  const f = phase - Math.floor(phase)
+  return 1 - 4 * Math.abs(f - 0.5)
+}
 
 function sweepHead(elapsed) {
   return (2.2 + Math.abs(Math.sin(Math.PI * (elapsed / SHIMMER_PASS + 0.5)))) * smoothstep(0, 0.14, elapsed)
@@ -76,6 +108,70 @@ function sweepFront(elapsed, width) {
   const inset = Math.min(9, width / 4)
   return -width / 2 + inset + (width - 2 * inset) * position
 }
+
+function flowLight(x, flowOffset) {
+  const d = ((x - flowOffset + FLOW_SPACING_PX / 2) % FLOW_SPACING_PX + FLOW_SPACING_PX) % FLOW_SPACING_PX - FLOW_SPACING_PX / 2
+  return bump(d, 7)
+}
+
+function pulseLight(x, elapsed, width) {
+  const halfWidth = width / 2
+  const d = Math.abs(x)
+  let light = 0
+  let age = elapsed % WORK_PERIOD
+  while (age * PULSE_SPEED < halfWidth + 12 && age <= elapsed + 1e-4) {
+    const radius = age * PULSE_SPEED
+    const fade = smoothstep(0, RING_BIRTH, age) * (1 - 0.6 * smoothstep(0.3 * halfWidth, halfWidth, radius))
+    light += bump(d - radius, 6) * fade
+    age += WORK_PERIOD
+  }
+  return Math.min(1, light)
+}
+
+const FRAME_MATH = Object.freeze({
+  clamp,
+  mix,
+  follow,
+  smooth,
+  smoothstep,
+  bump,
+  passPosition,
+  triangleWave
+})
+
+const FRAME_CONSTANTS = Object.freeze({
+  TAU,
+  SIM_STEP,
+  HISTORY,
+  SAMPLES_PER_COLUMN,
+  SPEEDS,
+  BASE,
+  SPATIAL,
+  ENTER,
+  PHOSPHOR_HEAD,
+  PHOSPHOR,
+  BREATH_PERIOD,
+  WORK_HELIX,
+  FLOW_SPACING,
+  CARRIER_REST,
+  RING_BIRTH,
+  SHIMMER_PASS,
+  HISTORY_SPEED,
+  RESPONSE,
+  RELEASE,
+  NOISE_FLOOR,
+  AUTO_RELEASE,
+  WORK_PERIOD,
+  FLOW_SPACING_PX,
+  FLOW_SPEED,
+  FLOW_TURN_HZ,
+  PULSE_SPEED,
+  ROWS,
+  PROCESS_WIDTH,
+  RECORD_WIDTH,
+  HUD_DESIGN_HEIGHT,
+  HUD_DOT_PITCH
+})
 
 // RMS as dBFS; the quiet floor is -120 dB.
 export const loudness = rms => 20 * Math.log10(Math.max(0, Number.isFinite(rms) ? rms : 0) + 1e-6)
@@ -187,7 +283,7 @@ export function processingPatternForState(state) {
   }
 }
 
-export class MatrixSignal {
+export class HudSignal {
   constructor() {
     this.auto = new AutoLevel()
     this.voices = [new Voice(), new Voice()]
@@ -195,6 +291,7 @@ export class MatrixSignal {
       new Trace([0.1, 1.7, 3.3, 4.6]),
       new Trace([2.4, 0.6, 5.1, 1.9])
     ]
+    this.history = new Float32Array(HISTORY)
     this.reset()
   }
 
@@ -202,7 +299,13 @@ export class MatrixSignal {
     this.auto.reset()
     for (const voice of this.voices) voice.reset()
     for (const trace of this.traces) trace.reset()
+    this.history.fill(0)
+    this.historyHead = 0
+    this.historyCount = 0
     this.level = 0
+    this.env = 0
+    this.energy = 0
+    this.syllable = 0
     this._loudness = loudness(0)
     this.live = 0
     this.cool = 0
@@ -215,6 +318,18 @@ export class MatrixSignal {
     this.processingPattern = 'flow'
     this.stage = 'recording'
     this.reduced = false
+  }
+
+  historyAt(delay) {
+    if (this.historyCount === 0) return 0
+    const target = Number.isFinite(delay) ? Math.max(0, delay) : 0
+    const d = Math.min(target / SIM_STEP, this.historyCount - 1)
+    const i = Math.floor(d)
+    const k = d - i
+    const a = (this.historyHead - 1 - i + HISTORY * 2) % HISTORY
+    if (k <= 0) return this.history[a]
+    const b = (a - 1 + HISTORY) % HISTORY
+    return this.history[a] * (1 - k) + this.history[b] * k
   }
 
   setProcessingPattern(pattern) {
@@ -261,6 +376,13 @@ export class MatrixSignal {
     }
     this.voices[0].step(raw, h)
     this.voices[1].step(raw * 0.85, h)
+    this.env = clamp(this.voices[0].level)
+    this.syllable = clamp(this.voices[0].band)
+    this.energy = clamp(Math.max(this.voices[0].energy, this.voices[1].energy))
+    this.history[this.historyHead] = clamp(this.voices[0].level * 0.7 + this.voices[0].band * 0.3)
+    this.historyHead = (this.historyHead + 1) % HISTORY
+    if (this.historyCount < HISTORY) this.historyCount++
+
     this.live = follow(this.live, recording ? 1 : 0, 0.55, h)
     this.cool = follow(this.cool, this.stage === 'busy' ? 1 : 0, 0.18, h)
 
@@ -272,9 +394,9 @@ export class MatrixSignal {
     const working = this.stage === 'busy'
     const flowing = working && this.processingPattern === 'flow'
     this.flowTurn = follow(this.flowTurn, flowing ? 1 : 0, 0.25, h)
-    if (working) this.flowOffset += FLOW_SPEED * h
+    if (working) this.flowOffset += FLOW_SPEED * h * speed
 
-    const energy = Math.max(this.voices[0].energy, this.voices[1].energy)
+    const energy = this.energy
     const rest = CARRIER_REST + 0.22 * energy
     const turn = rest + (FLOW_TURN_HZ - rest) * this.flowTurn
     this.carrier = (this.carrier + h * TAU * turn * speed) % TAU
@@ -284,7 +406,7 @@ export class MatrixSignal {
   }
 }
 
-export class MatrixHoverIntent {
+export class HoverIntent {
   constructor() {
     this.reset()
   }
@@ -318,35 +440,52 @@ const LETTERS = {
 const ROW_Y = new Float32Array(ROWS)
 const ROW_IDLE_ALPHA = new Float32Array(ROWS)
 {
-  const oy = MATRIX_HEIGHT / 2 - (ROWS - 1) * MATRIX_STEP / 2
-  const halfH = MATRIX_HEIGHT / 2
+  const oy = HUD_DESIGN_HEIGHT / 2 - (ROWS - 1) * HUD_DOT_PITCH / 2
+  const halfH = HUD_DESIGN_HEIGHT / 2
   for (let row = 0; row < ROWS; row++) {
-    const py = oy + row * MATRIX_STEP
+    const py = oy + row * HUD_DOT_PITCH
     ROW_Y[row] = py
     ROW_IDLE_ALPHA[row] = 0.077 * (1 - 0.65 * smooth(Math.abs(py - halfH) / halfH))
   }
 }
 
 function geometry(width) {
-  const cols = Math.max(2, Math.floor(width / MATRIX_STEP))
+  const cols = Math.max(2, Math.floor(width / HUD_DOT_PITCH))
   const size = cols * ROWS
-  const samples = (cols - 1) * SAMPLES_PER_COLUMN + 1
   const colX = new Float32Array(cols)
   const edge = new Float32Array(size)
   const glyph = new Uint8Array(size)
-  const ox = width / 2 - (cols - 1) * MATRIX_STEP / 2
-  const halfH = MATRIX_HEIGHT / 2
+  const dots = new Array(size)
+  const ox = width / 2 - (cols - 1) * HUD_DOT_PITCH / 2
+  const halfH = HUD_DESIGN_HEIGHT / 2
+  const halfW = Math.max(1, width / 2)
 
   for (let col = 0; col < cols; col++) {
-    const px = ox + col * MATRIX_STEP
-    const dx = Math.max(0, Math.abs(px - width / 2) - (width - MATRIX_HEIGHT) / 2)
+    const px = ox + col * HUD_DOT_PITCH
+    const dx = Math.max(0, Math.abs(px - width / 2) - (width - HUD_DESIGN_HEIGHT) / 2)
+    const cx = px - width / 2
+    const u = cx / halfW
     colX[col] = px
 
     for (let row = 0; row < ROWS; row++) {
       const n = col * ROWS + row
       const py = ROW_Y[row]
+      const cy = py - halfH
       const signed = halfH - Math.hypot(dx, py - halfH)
-      edge[n] = smooth((signed - 1.1) / 4.8) * (1 - 0.55 * smooth((Math.abs(py - halfH) / halfH - 0.37) / 0.63))
+      const mask = smooth((signed - 1.1) / 4.8) * (1 - 0.55 * smooth((Math.abs(py - halfH) / halfH - 0.37) / 0.63))
+      edge[n] = mask
+      dots[n] = {
+        x: px,
+        y: py,
+        cx,
+        cy,
+        u,
+        v: cy / halfH,
+        xNorm: px / width,
+        row,
+        col,
+        mask
+      }
     }
   }
 
@@ -369,14 +508,11 @@ function geometry(width) {
     colX,
     edge,
     glyph,
+    dots,
     head: [new Float32Array(size), new Float32Array(size)],
     tail: [new Float32Array(size), new Float32Array(size)],
     power: new Float32Array(size),
-    ys: [new Float32Array(samples), new Float32Array(samples)],
-    sampleBright: [new Float32Array(samples), new Float32Array(samples)],
-    segDy: [new Float32Array(samples), new Float32Array(samples)],
-    segInv: [new Float32Array(samples), new Float32Array(samples)],
-    samples,
+    fresh: new Float32Array(size),
     lastTime: null
   }
 }
@@ -403,11 +539,111 @@ function transplant(from, to) {
   to.lastTime = from.lastTime
 }
 
-export class MatrixRenderer {
-  constructor() {
+export class HudRenderer {
+  constructor(themeId = DEFAULT_HUD_THEME) {
     this.cache = new Map()
     this.temporary = null
     this._activeGrid = null
+    this._lastTime = null
+    this._model = null
+    this._palette = {
+      base: new Float32Array(3),
+      core: new Float32Array(3),
+      amber: AMBER,
+      amberCore: AMBER_CORE
+    }
+    this._frame = {
+      mode: 'recording',
+      stage: 'recording',
+      width: RECORD_WIDTH,
+      height: HUD_DESIGN_HEIGHT,
+      rows: ROWS,
+      cols: 0,
+      pitch: HUD_DOT_PITCH,
+      dots: null,
+      colX: null,
+      edge: null,
+      glyph: null,
+      time: 0,
+      dt: 0,
+      timeDelta: 0,
+      elapsed: 0,
+      patternTime: 0,
+      flowOffset: 0,
+      reduced: false,
+      live: 0,
+      cool: 0,
+      env: 0,
+      energy: 0,
+      syllable: 0,
+      private: false,
+      palette: this._palette,
+      signal: null,
+      head: null,
+      tail: null,
+      fresh: null,
+      math: FRAME_MATH,
+      constants: FRAME_CONSTANTS,
+      historyAt(delay) {
+        return this.signal?.historyAt ? this.signal.historyAt(delay) : 0
+      },
+      flowLight(x) {
+        return flowLight(x, this.flowOffset)
+      },
+      pulseLight(x) {
+        return pulseLight(x, this.patternTime, this.width)
+      },
+      sweepFront() {
+        return sweepFront(this.patternTime, this.width)
+      },
+      sweepHead() {
+        return sweepHead(this.patternTime)
+      },
+      patternLight(pattern, x) {
+        if (pattern === 'flow') return flowLight(x, this.flowOffset)
+        if (pattern === 'pulse') return pulseLight(x, this.patternTime, this.width)
+        if (pattern === 'sweep') return bump(x - sweepFront(this.patternTime, this.width), 7)
+        return 0
+      },
+      patternEnter(pattern) {
+        if (pattern === 'flow' || pattern === 'pulse') return smoothstep(0, 0.35, this.patternTime)
+        if (pattern === 'sweep') return smoothstep(0, 0.28, this.patternTime)
+        return 0
+      },
+      patternHead(pattern) {
+        if (pattern === 'flow' || pattern === 'pulse') return 2.5 * smoothstep(0.05, 0.3, this.patternTime)
+        if (pattern === 'sweep') return sweepHead(this.patternTime)
+        return 0
+      },
+      patternGlow(pattern, x) {
+        return this.patternLight(pattern, x) * this.patternHead(pattern)
+      }
+    }
+    this.theme = DEFAULT_THEME
+    this._themeState = null
+    this.setTheme(themeId)
+  }
+
+  _resetVisual() {
+    for (const grid of [...this.cache.values(), this.temporary]) {
+      if (!grid) continue
+      for (let k = 0; k < 2; k++) {
+        grid.head[k].fill(0)
+        grid.tail[k].fill(0)
+      }
+      grid.power.fill(0)
+      grid.lastTime = null
+    }
+    this._activeGrid = null
+    this._lastTime = null
+  }
+
+  setTheme(themeId) {
+    const theme = getHudTheme(themeId)
+    this.theme = theme
+    this._themeState = theme.createState()
+    this._resetVisual()
+    return theme
   }
 
   _grid(w, activate = false) {
@@ -437,22 +673,16 @@ export class MatrixRenderer {
 
     const grid = this._grid(width, true)
     width = grid.width
-    const { cols, colX, edge, glyph, head, tail, ys, sampleBright, segDy, segInv } = grid
-    const samples = grid.samples
-    const sub = SAMPLES_PER_COLUMN
-    const dx = 1 / sub
-    const pitch = MATRIX_STEP
-    const mid = (ROWS - 1) / 2
-    const half = mid - 0.55
-    const halfWidth = width / 2
+    const { cols, colX, edge, glyph, dots } = grid
+    const pitch = HUD_DOT_PITCH
     const stage = model.stage ?? 'recording'
     const recording = stage === 'recording'
     const working = stage === 'busy'
     const reduced = Boolean(model.reduced)
-    const e = model.elapsed ?? 0
+    const elapsed = Number.isFinite(model.elapsed) ? model.elapsed : 0
     const live = clamp(model.live ?? (recording ? 1 : 0))
     const cool = clamp(model.cool ?? (working ? 1 : 0))
-    const time = model.time ?? 0
+    const time = Number.isFinite(model.time) ? model.time : 0
     const hoverAmount = clamp(hover)
     const exitAmount = clamp(exit)
     const pointer = clamp(options?.pointer ?? 0.5)
@@ -462,168 +692,69 @@ export class MatrixRenderer {
     const pointerX = (pointer - 0.5) * width
     const exitEase = smooth(exitAmount)
 
-    let helix = 1
-    let gridReveal = 1
-    let envelope
-    if (reduced) {
-      envelope = { kind: 'still' }
-    } else if (recording) {
-      gridReveal = Math.min(1, e / 0.3)
-      envelope = {
-        kind: 'enter',
-        reach: (halfWidth + 12) * passPosition(e / ENTER),
-        head: 2.8 * (1 - smoothstep(0.08, ENTER, e)),
-        unfold: smoothstep(0, 0.1, e)
-      }
-    } else if (working) {
-      if (model.processingPattern === 'sweep') {
-        // The braid settles to a faint flat trace while the beam scans it.
-        const iron = 1 - 0.84 * smoothstep(0, 0.28, e)
-        helix = iron
-        envelope = {
-          kind: 'sweep',
-          iron,
-          front: sweepFront(e, width),
-          head: sweepHead(e)
-        }
-      } else {
-        const enter = smoothstep(0, 0.35, e)
-        helix = 1 + (WORK_HELIX - 1) * enter
-        const flowOffset = model.flowOffset
-        const pulse = model.processingPattern === 'pulse'
-        envelope = {
-          kind: 'work',
-          head: 2.5 * smoothstep(0.05, 0.3, e),
-          swell: 0.9 * enter,
-          light(x) {
-            if (!pulse) {
-              const d = ((x - flowOffset + FLOW_SPACING_PX / 2) % FLOW_SPACING_PX + FLOW_SPACING_PX) % FLOW_SPACING_PX - FLOW_SPACING_PX / 2
-              return bump(d, 7)
-            }
-            const d = Math.abs(x)
-            let light = 0
-            let age = e % WORK_PERIOD
-            while (age * PULSE_SPEED < halfWidth + 12 && age <= e + 1e-4) {
-              const radius = age * PULSE_SPEED
-              const fade = smoothstep(0, RING_BIRTH, age) * (1 - 0.6 * smoothstep(0.3 * halfWidth, halfWidth, radius))
-              light += bump(d - radius, 6) * fade
-              age += WORK_PERIOD
-            }
-            return Math.min(1, light)
-          }
-        }
-      }
-    } else {
-      envelope = { kind: 'still' }
-    }
+    const hb = grid.lastTime != null && time > grid.lastTime ? Math.min(10, time - grid.lastTime) : 0
+    grid.lastTime = time
+    const dt = this._lastTime != null && time > this._lastTime ? Math.min(0.25, time - this._lastTime) : 0
+    this._lastTime = time
 
-    const breath = reduced ? 0.5 : 0.5 + 0.5 * Math.sin(time * TAU / BREATH_PERIOD)
-    const rest = (0.55 + 0.35 * breath) * (0.4 + 0.6 * live) * helix
-    const traces = model.traces
-
-    for (let s = 0; s < samples; s++) {
-      const x = (s / sub - (cols - 1) / 2) * pitch
-      if (Math.abs(x) > halfWidth) {
-        for (let k = 0; k < 2; k++) {
-          ys[k][s] = mid
-          sampleBright[k][s] = 0
-        }
-        continue
-      }
-
-      let amplitude
-      let brightness
-      let swell
-      if (envelope.kind === 'still') {
-        amplitude = 1
-        brightness = 1
-        swell = 0
-      } else if (envelope.kind === 'enter') {
-        const d = Math.abs(x)
-        const drawn = envelope.unfold * (1 - smoothstep(Math.max(envelope.reach - 14, 0), Math.max(envelope.reach, 0.001), d))
-        amplitude = drawn * (1 - smoothstep(Math.max(envelope.reach - 22, 0), Math.max(envelope.reach - 3, 0.001), d))
-        const beam = envelope.head * bump(d - envelope.reach, 6)
-        brightness = amplitude + beam
-        swell = 1.8 * envelope.unfold * (envelope.head / 2.8) * bump(d - Math.max(envelope.reach - 14, 0), 14)
-      } else if (envelope.kind === 'sweep') {
-        amplitude = envelope.iron
-        brightness = envelope.iron + envelope.head * bump(x - envelope.front, 7)
-        swell = 0
-      } else {
-        const light = envelope.light(x)
-        amplitude = 1
-        brightness = 1 + envelope.head * light
-        swell = envelope.swell * light
-      }
-
-      const own = Math.abs(x)
-      const xn = (x + halfWidth) / width
-      const ends = Math.min(smoothstep(-halfWidth + 3, -halfWidth + 17, x), smoothstep(-halfWidth + 3, -halfWidth + 17, -x))
-      const reach = 1 - 0.8 * smoothstep(14, halfWidth, own)
-      const delay = (x + halfWidth) / HISTORY_SPEED
-      const carrier = Math.sin(TAU * 1.6 * xn - model.carrier)
-      const d = Math.min(delay / SIM_STEP, HISTORY - 2)
-      const i = Math.floor(d)
-      const k = d - i
-      const k1 = 1 - k
-
-      for (let traceIndex = 0; traceIndex < 2; traceIndex++) {
-        const trace = traces[traceIndex]
-        const sign = traceIndex === 0 ? 1 : -1
-        const traceY = ys[traceIndex]
-        const traceBright = sampleBright[traceIndex]
-        const history = trace.history
-        const a = (trace.head + 2 * HISTORY - 1 - i) % HISTORY
-        const b = (a + HISTORY - 1) % HISTORY
-        const ha = a * 5
-        const hb = b * 5
-        const a0 = history[ha] * k1 + history[hb] * k
-        let spread = 0
-        for (let c = 0; c < SPATIAL.length; c++) {
-          const value = history[ha + 1 + c] * k1 + history[hb + 1 + c] * k
-          spread += value * Math.sin(TAU * SPATIAL[c] * xn - trace.phases[c])
-        }
-        const helixValue = (rest + swell + half * 0.55 * a0 * reach) * carrier
-        const y = half * Math.tanh((helixValue + half * 0.7 * spread * reach) / half) * ends * amplitude
-        traceY[s] = mid - sign * y
-        const spatial = (0.3 + 0.7 * Math.min(1, a0 * 1.8)) * (0.45 + 0.55 * ends)
-        traceBright[s] = spatial * amplitude + 0.36 * Math.max(0, brightness - amplitude)
-      }
-    }
-
-    for (let k = 0; k < 2; k++) {
-      const traceY = ys[k]
-      const traceBright = sampleBright[k]
-      for (let s = 0; s < samples; s++) {
-        const slope = (traceY[Math.min(s + 1, samples - 1)] - traceY[Math.max(s - 1, 0)]) * sub / 2
-        traceBright[s] *= 1 - 0.55 + 0.55 / Math.sqrt(1 + 0.22 * slope * slope)
-      }
-      const segmentDy = segDy[k]
-      const segmentInv = segInv[k]
-      for (let s = 0; s < samples - 1; s++) {
-        const dy = traceY[s + 1] - traceY[s]
-        segmentDy[s] = dy
-        segmentInv[s] = 1 / (dx * dx + dy * dy)
-      }
-    }
-
-    const now = Number.isFinite(time) ? time : 0
-    const hb = grid.lastTime != null && now > grid.lastTime ? Math.min(10, now - grid.lastTime) : 0
-    grid.lastTime = now
-    const headKeep = Math.exp(-hb / PHOSPHOR_HEAD)
-    const tailKeep = Math.exp(-hb / PHOSPHOR)
-    const presence = 0.5 + 0.5 * Math.max(live, cool)
-    const full = 0.98
     const recordBase = isPrivate ? PRIVATE_RECORD_BASE : RECORD_BASE
     const recordCore = isPrivate ? PRIVATE_RECORD_CORE : RECORD_CORE
     const workBase = isPrivate ? PRIVATE_WORK_BASE : WORK_BASE
     const workCore = isPrivate ? PRIVATE_WORK_CORE : WORK_CORE
-    const baseR = mix(recordBase[0], workBase[0], cool)
-    const baseG = mix(recordBase[1], workBase[1], cool)
-    const baseB = mix(recordBase[2], workBase[2], cool)
-    const coreR = mix(recordCore[0], workCore[0], cool)
-    const coreG = mix(recordCore[1], workCore[1], cool)
-    const coreB = mix(recordCore[2], workCore[2], cool)
+    const palette = this._palette
+    palette.base[0] = mix(recordBase[0], workBase[0], cool)
+    palette.base[1] = mix(recordBase[1], workBase[1], cool)
+    palette.base[2] = mix(recordBase[2], workBase[2], cool)
+    palette.core[0] = mix(recordCore[0], workCore[0], cool)
+    palette.core[1] = mix(recordCore[1], workCore[1], cool)
+    palette.core[2] = mix(recordCore[2], workCore[2], cool)
+
+    const pattern = model.processingPattern === 'pulse' || model.processingPattern === 'sweep' ? model.processingPattern : 'flow'
+    const mode = recording ? 'recording' : working ? pattern : 'recording'
+    const frame = this._frame
+    frame.mode = mode
+    frame.stage = stage
+    frame.width = width
+    frame.height = HUD_DESIGN_HEIGHT
+    frame.rows = ROWS
+    frame.cols = cols
+    frame.pitch = pitch
+    frame.dots = dots
+    frame.colX = colX
+    frame.edge = edge
+    frame.glyph = glyph
+    frame.time = time
+    frame.dt = dt
+    frame.timeDelta = hb
+    frame.elapsed = elapsed
+    frame.patternTime = reduced ? REDUCED_PATTERN_TIME : elapsed
+    frame.flowOffset = Number.isFinite(model.flowOffset) ? model.flowOffset : -PROCESS_WIDTH / 2 - 4
+    frame.reduced = reduced
+    frame.live = live
+    frame.cool = cool
+    frame.env = clamp(model.env ?? (recording ? live : 0))
+    frame.energy = clamp(model.energy ?? 0)
+    frame.syllable = clamp(model.syllable ?? 0)
+    frame.private = isPrivate
+    frame.signal = model
+    frame.head = grid.head
+    frame.tail = grid.tail
+    frame.fresh = grid.fresh
+
+    grid.power.fill(0)
+    grid.fresh.fill(1)
+    this.theme.fillField(mode, frame, this._themeState, grid.power)
+
+    const mid = (ROWS - 1) / 2
+    const presence = 0.5 + 0.5 * Math.max(live, cool)
+    const full = 0.98
+    const gridReveal = recording && !reduced ? Math.min(1, elapsed / 0.3) : 1
+    const baseR = palette.base[0]
+    const baseG = palette.base[1]
+    const baseB = palette.base[2]
+    const coreR = palette.core[0]
+    const coreG = palette.core[1]
+    const coreB = palette.core[2]
     let count = 0
 
     for (let col = 0; col < cols; col++) {
@@ -639,58 +770,13 @@ export class MatrixRenderer {
         focus = Math.exp(-Math.pow((center - pointerX) / 10, 2)) * hoverAmount
         cursor = Math.exp(-Math.pow((center - pointerX) / 4.5, 2)) * hoverAmount
       }
-      const s0 = Math.max(0, col - 3) * sub
-      const s1 = Math.min((col + 3) * sub, samples - 1)
 
       for (let row = 0; row < ROWS; row++) {
         const n = colOffset + row
         const mask = edge[n]
         if (mask <= 0.015) continue
 
-        let lit0 = 0
-        let lit1 = 0
-        let instantSum = 0
-        let lightSum = 0
-        for (let k = 0; k < 2; k++) {
-          const traceY = ys[k]
-          const brightness = sampleBright[k]
-          const traceHead = head[k]
-          const traceTail = tail[k]
-          const segmentDy = segDy[k]
-          const segmentInv = segInv[k]
-          let best = Infinity
-          let nearest = col * sub
-          for (let s = s0; s < s1; s++) {
-            const ay = traceY[s]
-            const dy = segmentDy[s]
-            const px = col - s * dx
-            const py = row - ay
-            let t = (px * dx + py * dy) * segmentInv[s]
-            if (t < 0) t = 0
-            else if (t > 1) t = 1
-            const ex = px - t * dx
-            const ey = py - t * dy
-            const d2 = ex * ex + ey * ey
-            if (d2 < best) {
-              best = d2
-              nearest = s
-            }
-          }
-          const sourceBright = brightness[nearest]
-          const onBeam = Math.exp(-best / 0.25)
-          const instant = Math.min(1.2, onBeam + 0.5 * Math.exp(-Math.sqrt(best) / 0.8)) * sourceBright
-          const core = onBeam * sourceBright
-          traceHead[n] = Math.max(traceHead[n] * headKeep, core)
-          traceTail[n] = Math.max(traceTail[n] * tailKeep, core)
-          const light = Math.max(instant, traceHead[n], 0.55 * traceTail[n])
-          if (k === 0) lit0 = light
-          else lit1 = light
-          instantSum += instant
-          lightSum += light
-        }
-
-        let power = clamp(1 - (1 - Math.min(1, lit0)) * (1 - Math.min(1, lit1)))
-        const fresh = clamp(instantSum / Math.max(1e-4, lightSum))
+        let power = clamp(grid.power[n])
 
         if (exitAmount > 0) {
           if (cancel) {
@@ -712,11 +798,12 @@ export class MatrixRenderer {
         grid.power[n] = power
 
         const floor = ROW_IDLE_ALPHA[row] * presence * gridReveal
+        const fresh = clamp(grid.fresh[n])
         const curve = 0.9 * (1.4 - 0.4 * fresh)
         const alpha = (floor + (full - floor) * Math.pow(power, curve)) * mask
         if (alpha < 0.009) continue
 
-        const radiusBase = MATRIX_STEP * (0.24 + 0.18 * Math.pow(power, 0.6))
+        const radiusBase = pitch * (0.24 + 0.18 * Math.pow(power, 0.6))
         const freshScale = power > 0.03 ? mix(1, mix(0.82, 1, fresh), smoothstep(0.03, 0.2, power)) : 1
         const radius = radiusBase * freshScale * (1 + 0.08 * press * localMorph)
         const bright = Math.min(0.97, power * power * 1.15 * (1 + 0.35 * focus + 0.45 * cursor)) * (0.34 + 0.66 * fresh)
@@ -750,29 +837,23 @@ export class MatrixRenderer {
 
   paintSurface(cr, width, height, model, hover = 0, exit = 0, options = null) {
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return 0
-    const scale = height / MATRIX_HEIGHT
+    const scale = height / HUD_DESIGN_HEIGHT
     const designWidth = Math.round(width / scale)
     cr.translate((width - designWidth * scale) / 2, 0)
     cr.scale(scale, scale)
-    return this.paint(cr, designWidth, MATRIX_HEIGHT, model, hover, exit, options)
+    return this.paint(cr, designWidth, HUD_DESIGN_HEIGHT, model, hover, exit, options)
   }
 
   reset() {
-    for (const grid of [...this.cache.values(), this.temporary]) {
-      if (!grid) continue
-      for (let k = 0; k < 2; k++) {
-        grid.head[k].fill(0)
-        grid.tail[k].fill(0)
-      }
-      grid.power.fill(0)
-      grid.lastTime = null
-    }
-    this._activeGrid = null
+    this._resetVisual()
+    this._themeState = this.theme.createState()
   }
 
   clear() {
     this.cache.clear()
     this.temporary = null
     this._activeGrid = null
+    this._lastTime = null
+    this._themeState = this.theme.createState()
   }
 }
