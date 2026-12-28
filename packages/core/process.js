@@ -179,6 +179,24 @@ export function inspectSelection({ providers, selection, providerValues = {}, ro
   return { provider, providerId, role, config: resolution.config, capabilities: resolution.capabilities, issues }
 }
 
+export function inspectProcessingSteps(coreConfig, providers, secrets = {}) {
+  const primary = inspectSelection({
+    providers,
+    selection: coreConfig.primary,
+    providerValues: coreConfig.providers?.[coreConfig.primary?.provider] || {},
+    role: 'primary',
+    secrets
+  })
+  const refine = inspectSelection({
+    providers,
+    selection: { provider: coreConfig.refine.provider, values: coreConfig.refine.values },
+    providerValues: coreConfig.providers?.[coreConfig.refine?.provider] || {},
+    role: 'refine',
+    secrets
+  })
+  return { primary, refine }
+}
+
 export function resolveSelection(args) {
   const { issues, ...resolved } = inspectSelection(args)
   if (issues.length > 0) {

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { providers } from "../../core/providers/registry.js";
 import { normalizeProcessingConfig } from "../src/config.js";
 import { CONNECTION_TEST_TIMEOUT_MS, testConnection } from "../src/connection.js";
-import { AttemptSignal } from "../src/signal.js";
+import { AttemptSignal } from "../../core/signal.js";
 import { deferred, jsonBytes } from "./helpers.js";
 
 function createTransport(responder) {

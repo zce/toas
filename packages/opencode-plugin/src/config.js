@@ -9,7 +9,7 @@ import {
   refineProviderIdFor,
   toCoreConfig as projectCoreConfig,
 } from "../../core/config.js";
-import { inspectSelection, resolveSelection } from "../../core/process.js";
+import { resolveSelection } from "../../core/process.js";
 
 export {
   DEFAULT_REFINE_INSTRUCTIONS,
@@ -19,6 +19,7 @@ export {
   refineProviderIdFor,
   selectTranscriptionProvider,
 } from "../../core/config.js";
+export { inspectProcessingSteps as inspectProcessing } from "../../core/process.js";
 
 // Projects persisted product configuration onto Core's
 // ({ providers, primary, refine }) execution contract.
@@ -43,22 +44,4 @@ export function primaryReady(coreConfig, providerRegistry, secrets = {}) {
   } catch {
     return false;
   }
-}
-
-export function inspectProcessing(coreConfig, providerRegistry, secrets = {}) {
-  const primary = inspectSelection({
-    providers: providerRegistry,
-    selection: coreConfig.primary,
-    providerValues: coreConfig.providers?.[coreConfig.primary?.provider] || {},
-    role: "primary",
-    secrets,
-  });
-  const refine = inspectSelection({
-    providers: providerRegistry,
-    selection: { provider: coreConfig.refine.provider, values: coreConfig.refine.values },
-    providerValues: coreConfig.providers?.[coreConfig.refine?.provider] || {},
-    role: "refine",
-    secrets,
-  });
-  return { primary, refine };
 }

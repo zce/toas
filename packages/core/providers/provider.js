@@ -32,9 +32,17 @@ const REFINE_SYSTEM_PROMPT = `Apply the user's instructions to the transcript.
 Use context only as reference.
 Return only the result, without commentary or placeholders.`
 
-// Provider base template: manifest-driven required-field validation,
-// discovery checks, secret validation before Processor creation, and
-// shared Refine prompt composition.
+// Shared Processor state and Provider base template: manifest-driven
+// required-field validation, discovery checks, secret validation before
+// Processor creation, and shared Refine prompt composition.
+export class Processor {
+  constructor(provider, config, apiKey, runtime) {
+    this._provider = provider
+    this._config = config
+    this._apiKey = apiKey
+    this._runtime = runtime
+  }
+}
 export class Provider {
   constructor({ id, manifest }) {
     this.id = id

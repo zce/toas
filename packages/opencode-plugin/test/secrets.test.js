@@ -3,9 +3,6 @@ import { deferred } from "./helpers.js";
 import { providers } from "../../core/providers/registry.js";
 import {
   SecretStore,
-  decodeStorageComponent,
-  encodeStorageComponent,
-  parseSecretStorageKey,
   secretFieldsFor,
   secretStorageKey,
 } from "../src/secrets.js";
@@ -51,10 +48,6 @@ describe("secret key mapping", () => {
       expect(storageKey.includes("/")).toBe(false);
       expect(seen.has(storageKey)).toBe(false);
       seen.add(storageKey);
-      const parsed = parseSecretStorageKey(storageKey);
-      expect(parsed.providerId).toBe(providerId);
-      expect(parsed.fieldKey).toBe(fieldKey);
-      expect(decodeStorageComponent(encodeStorageComponent(fieldKey))).toBe(fieldKey);
     }
     expect(secretStorageKey("qwen", "key")).toBe("providers.qwen.key");
     expect(secretStorageKey("openai-compatible", "key")).toBe(

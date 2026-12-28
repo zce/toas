@@ -17,7 +17,7 @@ export const AUDIO_QUALITY_PRESETS = Object.freeze({
 });
 
 export const DEFAULT_AUDIO_QUALITY = "standard";
-export const DEFAULT_SAMPLE_RATE = 16000;
+export const DEFAULT_SAMPLE_RATE = AUDIO_QUALITY_PRESETS.standard;
 export const DEFAULT_MINIMUM_RECORDING_DURATION_MS = 600;
 export const MINIMUM_RECORDING_DURATION_MIN_MS = 200;
 export const MINIMUM_RECORDING_DURATION_MAX_MS = 2000;

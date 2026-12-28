@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AttemptSignal } from "../src/signal.js";
+import { AttemptSignal } from "../../core/signal.js";
 
 describe("AttemptSignal", () => {
   test("fires listeners once and supports removal and late listeners", () => {

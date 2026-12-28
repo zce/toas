@@ -25,7 +25,7 @@ import {
   transcriptionSelectionDisplay,
 } from "./settings-model.js";
 import { createSettingsView } from "./settings-view.js";
-import { AttemptSignal } from "./signal.js";
+import { AttemptSignal } from "../../core/signal.js";
 
 const SECRET_DEBOUNCE_MS = 450;
 
@@ -118,25 +118,31 @@ export function createSettingsPage({
     String(resolveMinimumRecordingDuration(minDurationStore.Get()))
   );
 
-  // 3. Wire editors to Stores and keychain secrets.
-  for (const { providerId, field, editor, display } of transcriptionEntries) {
+  function bindConfigEditor(editor, write, read) {
     editor.Changed.Connect((value) => {
       if (syncing || !editor.Focused()) {
         return;
       }
-      updateConfig(
-        (config) => {
-          const values = (config.transcription.providers[providerId] ??= {});
-          values[field.key] = value;
-        },
-        "primary"
-      );
+      write(value);
     });
     editor.FocusChanged.Connect((focused) => {
       if (!focused) {
-        setEditorIfIdle(editor, display(currentConfig()));
+        setEditorIfIdle(editor, read(currentConfig()));
       }
     });
+  }
+
+  // 3. Wire editors to Stores and keychain secrets.
+  for (const { providerId, field, editor, display } of transcriptionEntries) {
+    bindConfigEditor(
+      editor,
+      (value) =>
+        updateConfig((config) => {
+          const values = (config.transcription.providers[providerId] ??= {});
+          values[field.key] = value;
+        }, "primary"),
+      display
+    );
   }
 
   const refineEditorEntries = [
@@ -145,22 +151,11 @@ export function createSettingsPage({
     { key: "instructions", editor: refineEditors.instructions },
   ];
   for (const { key, editor } of refineEditorEntries) {
-    editor.Changed.Connect((value) => {
-      if (syncing || !editor.Focused()) {
-        return;
-      }
-      updateConfig(
-        (config) => {
-          config.refine[key] = value;
-        },
-        "refine"
-      );
-    });
-    editor.FocusChanged.Connect((focused) => {
-      if (!focused) {
-        setEditorIfIdle(editor, currentConfig().refine[key]);
-      }
-    });
+    bindConfigEditor(
+      editor,
+      (value) => updateConfig((config) => { config.refine[key] = value; }, "refine"),
+      (config) => config.refine[key]
+    );
   }
 
   for (const entry of secretEntries.values()) {
@@ -384,11 +379,7 @@ export function createSettingsPage({
     const wasActive = state.status !== "idle" || state.error !== null || state.signal !== null;
     state.seq += 1;
     if (state.signal) {
-      try {
-        state.signal.abort();
-      } catch {
-        // Cancellation is best-effort; stale results are still ignored by seq.
-      }
+      state.signal.abort();
       state.signal = null;
     }
     state.status = "idle";

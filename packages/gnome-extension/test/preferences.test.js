@@ -15,7 +15,6 @@ import {
   INSTRUCTIONS_PLACEHOLDER,
   normalizeEndpointOverride,
   panelPositionSubtitle,
-  shouldOpenProcessingFirst
 } from '../ui/prefs/model.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
@@ -129,7 +128,7 @@ test('envPlaceholder and multiline placeholders provide actionable examples', ()
   expectTruthy(INSTRUCTIONS_PLACEHOLDER.includes('Example:'))
 })
 
-test('normalizeEndpointOverride, panelPositionSubtitle, and initial page selection', () => {
+test('normalizeEndpointOverride and panelPositionSubtitle', () => {
   expectEqual(normalizeEndpointOverride('  ', 'https://default'), undefined)
   expectEqual(normalizeEndpointOverride('https://default', 'https://default'), undefined)
   expectEqual(normalizeEndpointOverride(' https://custom ', 'https://default'), 'https://custom')
@@ -137,13 +136,6 @@ test('normalizeEndpointOverride, panelPositionSubtitle, and initial page selecti
   expectTruthy(panelPositionSubtitle('center').includes('Clock'))
   expectEqual(panelPositionSubtitle('left'), '')
   expectEqual(panelPositionSubtitle('right'), '')
-
-  const makeSettings = (strings = {}, secrets = {}) => ({
-    get_string: key => strings[key] ?? '',
-    get_value: key => (key === 'provider-secrets' ? GLib.Variant.new('a{ss}', secrets) : null)
-  })
-  expectEqual(shouldOpenProcessingFirst(makeSettings(), providers), true)
-  expectEqual(shouldOpenProcessingFirst(makeSettings({}, { 'providers/qwen/key': 'k' }), providers), false)
 })
 
 test('buildOptimizationPrompt builds Context and Refine prompts with recent history and no secrets', () => {

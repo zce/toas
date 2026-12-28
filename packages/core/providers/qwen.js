@@ -1,7 +1,8 @@
 // Qwen Provider: synchronous DashScope Audio-ASR HTTP protocol.
 
 import { cancelledError, processingError, serviceErrorFromHttpStatus } from '../error.js'
-import { decodeJson, encodeJson, Provider, tryDecodeJson } from './provider.js'
+import { normalizeUsage } from './chat-completions.js'
+import { decodeJson, encodeJson, Processor, Provider, tryDecodeJson } from './provider.js'
 
 const DEFAULT_ENDPOINT = 'https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation'
 const CONTEXT_MESSAGE_LIMIT = 400
@@ -70,13 +71,7 @@ class QwenProvider extends Provider {
 
 export const qwenProvider = new QwenProvider()
 
-class QwenProcessor {
-  constructor(provider, config, apiKey, runtime) {
-    this._provider = provider
-    this._config = config
-    this._apiKey = apiKey
-    this._runtime = runtime
-  }
+class QwenProcessor extends Processor {
 
   async process({ input, context, signal }) {
     if (input.kind !== 'audio') {
@@ -123,13 +118,7 @@ class QwenProcessor {
     return {
       text,
       model: this._config.model,
-      usage: data?.usage
-        ? {
-            inputTokens: data.usage.input_tokens ?? null,
-            outputTokens: data.usage.output_tokens ?? null,
-            totalTokens: data.usage.total_tokens ?? null
-          }
-        : null,
+      usage: normalizeUsage(data?.usage),
       requestId: data?.request_id ?? null,
       responseId: null
     }

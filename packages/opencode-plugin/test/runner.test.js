@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { providers } from "../../core/providers/registry.js";
 import { snapshotProcessingConfig } from "../src/config.js";
 import { createProcessorRunner } from "../src/runner.js";
-import { AttemptSignal } from "../src/signal.js";
+import { AttemptSignal } from "../../core/signal.js";
 import { jsonBytes, makeWav } from "./helpers.js";
 
 function createFakeTransport() {

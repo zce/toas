@@ -14,7 +14,7 @@ import { primaryReady, snapshotProcessingConfig } from "./config.js";
 import { resolveContext, resolveSessionContext } from "./context.js";
 import { SETTINGS_PAGE_ID } from "./constants.js";
 import { presentFailure } from "./feedback.js";
-import { AttemptSignal } from "./signal.js";
+import { AttemptSignal } from "../../core/signal.js";
 
 export class VoiceInputController {
   constructor({ services, providers, stores, secretStore, runner, onStateChange = () => {} }) {
@@ -112,16 +112,8 @@ export class VoiceInputController {
     const attempt = this._attempt;
     if (!attempt) return false;
     attempt.cancelled = true;
-    try {
-      attempt.signal.abort();
-    } catch {
-      // Cancellation should still reach the UI even if a listener misbehaves.
-    }
-    this._cancelHandle(attempt);
-    attempt.finished = true;
-    this._attempt = null;
-    this._setPhase("idle");
-    return true;
+    attempt.signal.abort();
+    return this._finish(attempt);
   }
 
   dispose() {

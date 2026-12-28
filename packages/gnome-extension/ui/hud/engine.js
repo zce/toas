@@ -623,6 +623,14 @@ function buildLazyDots(grid) {
   return dots
 }
 
+function clearGridState(grid) {
+  grid.head[0].fill(0)
+  grid.head[1].fill(0)
+  grid.tail[0].fill(0)
+  grid.tail[1].fill(0)
+  grid.power.fill(0)
+}
+
 function populateGeometry(grid, width) {
   const cols = Math.max(2, Math.floor(width / HUD_DOT_PITCH))
   const size = cols * ROWS
@@ -661,11 +669,7 @@ function populateGeometry(grid, width) {
   grid.power = grid._powerBuf.subarray(0, size)
   grid.fresh = grid._freshBuf.subarray(0, size)
   grid.glyph.fill(0)
-  grid.head[0].fill(0)
-  grid.head[1].fill(0)
-  grid.tail[0].fill(0)
-  grid.tail[1].fill(0)
-  grid.power.fill(0)
+  clearGridState(grid)
   grid.fresh.fill(1)
   grid.lastTime = null
   grid._dots = null
@@ -761,11 +765,7 @@ function geometry(width) {
 }
 
 function transplant(from, to) {
-  to.head[0].fill(0)
-  to.head[1].fill(0)
-  to.tail[0].fill(0)
-  to.tail[1].fill(0)
-  to.power.fill(0)
+  clearGridState(to)
   const across = Math.floor((to.cols - from.cols) / 2)
   const startCol = across > 0 ? across : 0
   const endCol = Math.min(to.cols, from.cols + across)
@@ -791,7 +791,6 @@ export class HudRenderer {
     this._tempIndex = 0
     this._activeGrid = null
     this._lastTime = null
-    this._model = null
     this._palette = {
       base: new Float32Array(3),
       core: new Float32Array(3),
@@ -942,21 +941,10 @@ export class HudRenderer {
   }
 
   _resetVisual() {
-    for (const grid of this.cache.values()) {
-      grid.head[0].fill(0)
-      grid.head[1].fill(0)
-      grid.tail[0].fill(0)
-      grid.tail[1].fill(0)
-      grid.power.fill(0)
+    for (const grid of [...this.cache.values(), this.temporary]) {
+      if (!grid) continue
+      clearGridState(grid)
       grid.lastTime = null
-    }
-    if (this.temporary) {
-      this.temporary.head[0].fill(0)
-      this.temporary.head[1].fill(0)
-      this.temporary.tail[0].fill(0)
-      this.temporary.tail[1].fill(0)
-      this.temporary.power.fill(0)
-      this.temporary.lastTime = null
     }
     this._activeGrid = null
     this._lastTime = null

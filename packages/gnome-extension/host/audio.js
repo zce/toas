@@ -1,7 +1,7 @@
 import Gio from 'gi://Gio'
 import GLib from 'gi://GLib'
 
-import { wavHeader } from './wav.js'
+import { wavHeader } from '../core/wav.js'
 
 Gio._promisify(Gio.InputStream.prototype, 'read_bytes_async', 'read_bytes_finish')
 Gio._promisify(Gio.File.prototype, 'replace_contents_async', 'replace_contents_finish')

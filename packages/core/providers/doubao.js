@@ -2,7 +2,7 @@
 // Model selection maps to X-Api-Resource-Id; request.model_name stays 'bigmodel'.
 
 import { cancelledError, processingError, serviceErrorFromHttpStatus } from '../error.js'
-import { decodeJson, encodeJson, Provider, tryDecodeJson } from './provider.js'
+import { decodeJson, encodeJson, Processor, Provider, tryDecodeJson } from './provider.js'
 
 const FLASH_ENDPOINT = 'https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash'
 
@@ -44,13 +44,7 @@ class DoubaoProvider extends Provider {
 
 export const doubaoProvider = new DoubaoProvider()
 
-class DoubaoProcessor {
-  constructor(provider, config, apiKey, runtime) {
-    this._provider = provider
-    this._config = config
-    this._apiKey = apiKey
-    this._runtime = runtime
-  }
+class DoubaoProcessor extends Processor {
 
   async process({ input, context, signal }) {
     if (input.kind !== 'audio') {

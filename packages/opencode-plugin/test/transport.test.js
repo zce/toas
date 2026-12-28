@@ -5,7 +5,7 @@ import {
   createPluginTransport,
   timeoutSecondsFromMs,
 } from "../src/transport.js";
-import { AttemptSignal } from "../src/signal.js";
+import { AttemptSignal } from "../../core/signal.js";
 
 function bodyText(value) {
   return new TextEncoder().encode(JSON.stringify(value));

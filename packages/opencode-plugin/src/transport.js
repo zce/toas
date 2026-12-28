@@ -1,5 +1,7 @@
 import { processingError as transportError } from "../../core/error.js";
 
+const encoder = new TextEncoder();
+
 // Adapts OpenCode's Http.FetchAsync service to Core's portable transport
 // contract, including network/timeout/cancelled error categories.
 
@@ -156,7 +158,7 @@ function normalizeRequestBody(body) {
     return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
   }
   if (typeof body === "string") {
-    return new TextEncoder().encode(body);
+    return encoder.encode(body);
   }
   throw new TypeError("Request body must be bytes");
 }
@@ -180,7 +182,7 @@ function responseBodyBytes(response) {
     return new Uint8Array(response.bytes);
   }
   if (typeof response.text === "string" && response.text.length > 0) {
-    return new TextEncoder().encode(response.text);
+    return encoder.encode(response.text);
   }
   return new Uint8Array(0);
 }

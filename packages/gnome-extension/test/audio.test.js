@@ -11,7 +11,7 @@ import {
   resolveMinimumRecordingDuration,
   resolveSampleRate
 } from '../host/audio.js'
-import { wavHeader } from '../host/wav.js'
+import { wavHeader } from '../core/wav.js'
 import { expectEqual, run, test } from './harness.js'
 
 function recorder(options = {}) {

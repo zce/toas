@@ -76,6 +76,12 @@ export async function deliverText({
 }) {
   if (!text?.trim()) return { mode: 'none' }
 
+  const cancelled = () => isCancelled() || !hasClipboard()
+  const copied = reason => {
+    clearTarget()
+    return reason ? { mode: 'copied', reason } : { mode: 'copied' }
+  }
+
   if (autoPaste && targetMatches()) {
     const method = selectOutputMethod({ text, autoPaste, directInputAvailable, terminal })
     if (method === 'direct' && commitDirect(text)) {
@@ -84,47 +90,39 @@ export async function deliverText({
     }
   }
 
-  if (isCancelled() || !hasClipboard()) return { mode: 'cancelled' }
+  if (cancelled()) return { mode: 'cancelled' }
 
   if (!autoPaste || !targetMatches()) {
     setClipboardText(text)
-    clearTarget()
-    return autoPaste ? { mode: 'copied', reason: 'focus-mismatch' } : { mode: 'copied' }
+    return copied(autoPaste ? 'focus-mismatch' : null)
   }
 
   const originalText = restoreClipboard ? await getClipboardText() : null
-  if (isCancelled() || !hasClipboard()) return { mode: 'cancelled' }
+  if (cancelled()) return { mode: 'cancelled' }
 
   setClipboardText(text)
-  if (isCancelled() || !hasClipboard()) return { mode: 'cancelled' }
+  if (cancelled()) return { mode: 'cancelled' }
 
-  if (!targetMatches()) {
-    clearTarget()
-    return { mode: 'copied', reason: 'focus-mismatch' }
-  }
+  if (!targetMatches()) return copied('focus-mismatch')
 
   if (await getClipboardText() !== text) {
     clearTarget()
     throw new Error('Clipboard update could not be confirmed')
   }
-  if (isCancelled() || !hasClipboard()) return { mode: 'cancelled' }
-  if (!targetMatches()) {
-    clearTarget()
-    return { mode: 'copied', reason: 'focus-mismatch' }
-  }
+  if (cancelled()) return { mode: 'cancelled' }
+  if (!targetMatches()) return copied('focus-mismatch')
 
   try {
     pasteShortcut()
   } catch (error) {
     console.warn(`[toas] Could not paste automatically: ${error.message}`)
-    clearTarget()
-    return { mode: 'copied', reason: 'paste-unavailable' }
+    return copied('paste-unavailable')
   }
   clearTarget()
 
   if (restoreClipboard && originalText !== null && originalText !== text) {
     await delay(1000)
-    if (isCancelled() || !hasClipboard()) return { mode: 'cancelled' }
+    if (cancelled()) return { mode: 'cancelled' }
     if (await getClipboardText() === text) {
       setClipboardText(originalText)
     }

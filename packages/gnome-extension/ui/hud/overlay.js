@@ -16,7 +16,6 @@ import {
   HoverIntent,
   HudRenderer,
   HudSignal,
-  getHudTheme,
   processingPatternForState
 } from './engine.js'
 import { HudRgbaRasterizer } from './rasterizer.js'
@@ -290,25 +289,39 @@ export class HudOverlayView {
     if (!this._actorsRealized) return
     const nextClass = `toas-hud-theme-${theme.id}`
     if (this._themeClass === nextClass) return
-    if (this._themeClass) {
-      this._glow?.remove_style_class_name(this._themeClass)
-      this._overlay?.remove_style_class_name(this._themeClass)
-    }
+    if (this._themeClass) this._setSurfaceClass(this._themeClass, false)
     this._themeClass = nextClass
-    this._glow?.add_style_class_name(nextClass)
-    this._overlay?.add_style_class_name(nextClass)
+    this._setSurfaceClass(nextClass, true)
+  }
+
+  _setSurfaceClass(name, active) {
+    for (const actor of [this._glow, this._overlay]) {
+      if (!actor) continue
+      if (active) actor.add_style_class_name(name)
+      else actor.remove_style_class_name(name)
+    }
   }
 
   _syncPrivateSurface() {
     if (!this._actorsRealized) return
-    const active = this._privateMode && this._isHudMode()
-    if (active) {
-      this._glow?.add_style_class_name('toas-hud-private')
-      this._overlay?.add_style_class_name('toas-hud-private')
-    } else {
-      this._glow?.remove_style_class_name('toas-hud-private')
-      this._overlay?.remove_style_class_name('toas-hud-private')
-    }
+    this._setSurfaceClass('toas-hud-private', this._privateMode && this._isHudMode())
+  }
+
+  _paintOptionsForFrame() {
+    const opts = this._paintOptions
+    opts.pointer = this._pointer
+    opts.press = this._press
+    opts.cancel = this._cancelRequested
+    opts.private = this._privateMode
+    return opts
+  }
+
+  _resetInteraction(x = null, y = null) {
+    this._hover = 0
+    this._pointer = 0.5
+    this._press = 0
+    this._pressTarget = 0
+    this._hoverIntent.reset(x, y)
   }
 
   _requestPaint() {
@@ -326,11 +339,7 @@ export class HudOverlayView {
     const scale = this._resourceScale()
     const pixelW = Math.max(1, Math.round(logicalW * scale))
     const pixelH = Math.max(1, Math.round(HUD_HEIGHT * scale))
-    const opts = this._paintOptions
-    opts.pointer = this._pointer
-    opts.press = this._press
-    opts.cancel = this._cancelRequested
-    opts.private = this._privateMode
+    const opts = this._paintOptionsForFrame()
 
     const frame = this._rasterizer.render(
       this._renderer,
@@ -360,7 +369,7 @@ export class HudOverlayView {
   setHudTheme(id) {
     if (!this._renderer) return
     const theme = this._renderer.setTheme(id)
-    this._syncThemeSurface(getHudTheme(theme.id))
+    this._syncThemeSurface(theme)
     this._requestPaint()
   }
 
@@ -453,11 +462,7 @@ export class HudOverlayView {
     this._signal.reset()
     this._renderer.reset()
     this._cancelRequested = false
-    this._hover = 0
-    this._pointer = 0.5
-    this._press = 0
-    this._pressTarget = 0
-    this._hoverIntent.reset()
+    this._resetInteraction()
     this._requestPaint()
   }
 
@@ -473,11 +478,7 @@ export class HudOverlayView {
     const hudMode = this._isHudMode()
     if (!this._overlay.visible || this._hiding) {
       const [x, y] = global.get_pointer()
-      this._hoverIntent.reset(x, y)
-      this._hover = 0
-      this._pointer = 0.5
-      this._press = 0
-      this._pressTarget = 0
+      this._resetInteraction(x, y)
     }
     this._hiding = false
     this._exitProgress = 0
@@ -560,11 +561,7 @@ export class HudOverlayView {
     this._mode = 'hidden'
     this._lastPaintedWidth = 0
     this._syncPrivateSurface()
-    this._hover = 0
-    this._pointer = 0.5
-    this._press = 0
-    this._pressTarget = 0
-    this._hoverIntent.reset()
+    this._resetInteraction()
     this._cancelRequested = false
     this._exitProgress = 0
     this._hiding = false
@@ -644,12 +641,7 @@ export class HudOverlayView {
     const cr = area.get_context()
     try {
       const [w, h] = area.get_surface_size()
-      const opts = this._paintOptions
-      opts.pointer = this._pointer
-      opts.press = this._press
-      opts.cancel = this._cancelRequested
-      opts.private = this._privateMode
-      this._renderer.paintSurface(cr, w, h, this._signal, this._hover, this._exitProgress, opts)
+      this._renderer.paintSurface(cr, w, h, this._signal, this._hover, this._exitProgress, this._paintOptionsForFrame())
     } finally {
       cr.$dispose()
     }
