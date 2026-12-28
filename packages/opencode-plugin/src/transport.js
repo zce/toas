@@ -1,3 +1,5 @@
+import { processingError as transportError } from "../../core/error.js";
+
 // Adapts OpenCode's Http.FetchAsync service to Core's portable transport
 // contract, including network/timeout/cancelled error categories.
 
@@ -9,12 +11,6 @@ export function timeoutSecondsFromMs(timeoutMs, fallbackMs = DEFAULT_TIMEOUT_MS)
   const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : fallbackMs;
   const seconds = ms / 1000;
   return Math.min(MAX_TIMEOUT_SECONDS, Math.max(MIN_TIMEOUT_SECONDS, seconds));
-}
-
-export function transportError(category, message) {
-  const error = new Error(message);
-  error.category = category;
-  return error;
 }
 
 export function createPluginTransport({

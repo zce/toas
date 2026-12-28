@@ -4,7 +4,7 @@
 import GLib from 'gi://GLib'
 
 import { runConnectionTest } from '../host/config.js'
-import { expectEqual, expectTruthy, run, test } from './harness.js'
+import { expectEqual, expectThrown, expectTruthy, run, test } from './harness.js'
 
 // Minimal double standing in for a registered Provider: manifest, pure
 // resolution, and a Processor that records its calls.
@@ -117,13 +117,13 @@ function baseConfig({ refineEnabled = true } = {}) {
   }
 }
 
+function runTest({ settings = new FakeSettings(baseConfig()), providers = freshProviders(), role = 'primary' } = {}) {
+  return runConnectionTest({ settings, providers, role })
+}
+
 test('primary test sends silent audio to the primary processor only', async () => {
   const providers = freshProviders()
-  await runConnectionTest({
-    settings: new FakeSettings(baseConfig()),
-    providers,
-    role: 'primary'
-  })
+  await runTest({ providers })
 
   expectEqual(providers.get('primary-audio').calls.length, 1)
   expectEqual(providers.get('refine-text').calls.length, 0)
@@ -165,11 +165,7 @@ test('primary connection test sends a decodable PCM WAV header', async () => {
 
 test('refine test sends fixed text to the refine processor only', async () => {
   const providers = freshProviders()
-  await runConnectionTest({
-    settings: new FakeSettings(baseConfig()),
-    providers,
-    role: 'refine'
-  })
+  await runTest({ providers, role: 'refine' })
 
   expectEqual(providers.get('primary-audio').calls.length, 0)
   expectEqual(providers.get('refine-text').calls.length, 1)
@@ -178,16 +174,12 @@ test('refine test sends fixed text to the refine processor only', async () => {
 })
 
 test('refine test refuses to run while refine is disabled', async () => {
-  let threw = null
-  try {
-    await runConnectionTest({
+  const threw = await expectThrown(() =>
+    runTest({
       settings: new FakeSettings(baseConfig({ refineEnabled: false })),
-      providers: freshProviders(),
       role: 'refine'
     })
-  } catch (error) {
-    threw = error
-  }
+  )
 
   expectTruthy(threw)
   expectEqual(threw.category, 'configuration')
@@ -207,50 +199,27 @@ test('no-text from silent audio counts as a successful round trip', async () => 
     refine: { enabled: false }
   }
 
-  let threw = null
-  try {
-    await runConnectionTest({
-      settings: new FakeSettings(config),
-      providers: new Map([['primary-audio', silent]]),
-      role: 'primary'
-    })
-  } catch (error) {
-    threw = error
-  }
+  await runTest({
+    settings: new FakeSettings(config),
+    providers: new Map([['primary-audio', silent]])
+  })
 
-  expectEqual(threw, null)
   expectEqual(silent.calls.length, 1)
 })
 
 test('configuration issues surface as errors, not fake success', async () => {
   const config = baseConfig()
   config.refine.model = ''
-  let threw = null
-  try {
-    await runConnectionTest({
-      settings: new FakeSettings(config),
-      providers: freshProviders(),
-      role: 'refine'
-    })
-  } catch (error) {
-    threw = error
-  }
+  const threw = await expectThrown(() =>
+    runTest({ settings: new FakeSettings(config), role: 'refine' })
+  )
 
   expectTruthy(threw)
   expectEqual(threw.category, 'configuration')
 })
 
 test('unknown roles are rejected', async () => {
-  let threw = null
-  try {
-    await runConnectionTest({
-      settings: new FakeSettings(baseConfig()),
-      providers: freshProviders(),
-      role: 'unknown'
-    })
-  } catch (error) {
-    threw = error
-  }
+  const threw = await expectThrown(() => runTest({ role: 'unknown' }))
 
   expectTruthy(threw)
   expectEqual(threw.category, 'configuration')

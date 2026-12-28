@@ -1,4 +1,54 @@
-// Fake collaborators for orchestrator tests.
+// Fake collaborators for GNOME host tests.
+
+export class FakeSettings {
+  constructor(values = {}) {
+    this.values = {
+      'private-mode': false,
+      'auto-paste': true,
+      'audio-quality': 'standard',
+      'minimum-recording-duration': 600,
+      'history-limit': 30,
+      'recording-limit': 20,
+      ...values
+    }
+    this.handlers = new Map()
+    this.nextHandlerId = 1
+  }
+
+  get_boolean(key) { return Boolean(this.values[key]) }
+  get_uint(key) { return Number(this.values[key] ?? 0) }
+  get_string(key) { return String(this.values[key] ?? '') }
+
+  set_boolean(key, value) {
+    const next = Boolean(value)
+    if (this.values[key] === next) return false
+    this.values[key] = next
+    this._emitChanged(key)
+    return true
+  }
+
+  set_uint(key, value) {
+    const next = Number(value)
+    if (this.values[key] === next) return false
+    this.values[key] = next
+    this._emitChanged(key)
+    return true
+  }
+
+  connect(signal, callback) {
+    const id = this.nextHandlerId++
+    this.handlers.set(id, { signal, callback })
+    return id
+  }
+
+  disconnect(id) { this.handlers.delete(id) }
+
+  _emitChanged(key) {
+    for (const { signal, callback } of this.handlers.values()) {
+      if (signal === 'changed' || signal === `changed::${key}`) callback(this, key)
+    }
+  }
+}
 
 export class FakeRecorder {
   constructor({ recording = null, stopError = null } = {}) {

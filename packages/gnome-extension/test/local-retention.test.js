@@ -2,61 +2,11 @@ import GLib from 'gi://GLib'
 
 import { HistoryStore } from '../host/history.js'
 import { ToasOrchestrator } from '../host/orchestrator.js'
-import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
+import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder, FakeSettings } from './fakes.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 const tmpRoot = GLib.dir_make_tmp('toas-retention-test-XXXXXX')
 GLib.setenv('XDG_STATE_HOME', tmpRoot, true)
-
-class FakeSettings {
-  constructor(values = {}) {
-    this.values = {
-      'private-mode': false,
-      'auto-paste': true,
-      'audio-quality': 'standard',
-      'minimum-recording-duration': 600,
-      'history-limit': 30,
-      'recording-limit': 20,
-      ...values
-    }
-    this.handlers = new Map()
-    this.nextHandlerId = 1
-  }
-
-  get_boolean(key) { return Boolean(this.values[key]) }
-  get_uint(key) { return Number(this.values[key] ?? 0) }
-  get_string(key) { return String(this.values[key] ?? '') }
-
-  set_boolean(key, value) {
-    const next = Boolean(value)
-    if (this.values[key] === next) return false
-    this.values[key] = next
-    this._emitChanged(key)
-    return true
-  }
-
-  set_uint(key, value) {
-    const next = Number(value)
-    if (this.values[key] === next) return false
-    this.values[key] = next
-    this._emitChanged(key)
-    return true
-  }
-
-  connect(signal, callback) {
-    const id = this.nextHandlerId++
-    this.handlers.set(id, { signal, callback })
-    return id
-  }
-
-  disconnect(id) { this.handlers.delete(id) }
-
-  _emitChanged(key) {
-    for (const { signal, callback } of this.handlers.values()) {
-      if (signal === 'changed' || signal === `changed::${key}`) callback(this, key)
-    }
-  }
-}
 
 const fileExists = path => GLib.file_test(path, GLib.FileTest.EXISTS)
 

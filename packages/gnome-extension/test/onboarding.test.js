@@ -1,29 +1,8 @@
 // First-run onboarding decisions and the unconfigured guard.
 
 import { OnboardingManager } from '../host/onboarding.js'
+import { FakeNotifier, FakeSettings } from './fakes.js'
 import { expectEqual, run, test } from './harness.js'
-
-class FakeSettings {
-  constructor() {
-    this.values = {}
-  }
-
-  get_boolean(key) {
-    return this.values[key] ?? false
-  }
-  set_boolean(key, value) {
-    this.values[key] = value
-  }
-}
-
-class FakeNotifier {
-  constructor() {
-    this.notifications = []
-  }
-  notify(title, body) {
-    this.notifications.push({ title, body })
-  }
-}
 
 function make({ shown = false, hasHistory = false, notify = true, withPrefsOpener = true } = {}) {
   const settings = new FakeSettings()

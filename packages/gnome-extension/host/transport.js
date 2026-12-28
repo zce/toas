@@ -6,50 +6,10 @@ import Gio from 'gi://Gio'
 import GLib from 'gi://GLib'
 import Soup from 'gi://Soup?version=3.0'
 
-// Minimal cancellation signal for processing attempts.
-//
-// GJS does not provide AbortController/AbortSignal, so the Host carries its
-// own signal with the tiny surface the Core and HttpTransport rely on:
-// `aborted`, `abort()`, addEventListener/removeEventListener('abort').
-// The composition root creates one per attempt; cancelling or destroying the
-// orchestrator aborts it.
+import { processingError as transportError } from '../core/error.js'
+import { AttemptSignal } from '../core/signal.js'
 
-export class AttemptSignal {
-  constructor() {
-    this._aborted = false
-    this._listeners = []
-  }
-
-  get aborted() {
-    return this._aborted
-  }
-
-  abort() {
-    if (this._aborted) {
-      return
-    }
-    this._aborted = true
-    for (const listener of this._listeners.splice(0)) {
-      listener()
-    }
-  }
-
-  // A listener registered on an already-aborted signal fires immediately.
-  addEventListener(_type, listener) {
-    if (this._aborted) {
-      listener()
-      return
-    }
-    this._listeners.push(listener)
-  }
-
-  removeEventListener(_type, listener) {
-    const index = this._listeners.indexOf(listener)
-    if (index >= 0) {
-      this._listeners.splice(index, 1)
-    }
-  }
-}
+export { AttemptSignal }
 
 // Whole-response API, matching the verified production client: promisified
 // Soup covers send and complete body read, including on HTTP error statuses.
@@ -197,11 +157,6 @@ function extractOrigin(url) {
   return pathStart < 0 ? url : url.slice(0, pathStart)
 }
 
-function transportError(category, message) {
-  const err = new Error(message)
-  err.category = category
-  return err
-}
 
 // GIO error messages can carry provider URLs; bound them and strip stack-like
 // noise. The category is what matters to callers.

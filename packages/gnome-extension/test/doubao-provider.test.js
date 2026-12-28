@@ -2,7 +2,7 @@
 // and the Speech API business-status handling.
 
 import { doubaoProvider } from '../core/providers/doubao.js'
-import { expectEqual, expectTruthy, run, test } from './harness.js'
+import { expectEqual, expectThrown, expectTruthy, run, test } from './harness.js'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -76,9 +76,9 @@ test('Doubao valid silence is a no-text outcome, not a service failure', async (
       }
     }
   })
-  let caught
-  try { await processor.process({ input: AUDIO, context: { text: '' }, signal: null }) }
-  catch (error) { caught = error }
+  const caught = await expectThrown(() =>
+    processor.process({ input: AUDIO, context: { text: '' }, signal: null })
+  )
   expectEqual(caught?.category, 'no-text')
 })
 
@@ -181,12 +181,7 @@ test('Doubao does not treat HTTP 200 as business success', async () => {
 
   const resolved = resolveDoubao()
   const processor = doubaoProvider.create(resolved.config, { key: 'doubao-secret' }, { transport })
-  let threw = null
-  try {
-    await processor.process({ input: AUDIO, signal: null })
-  } catch (error) {
-    threw = error
-  }
+  const threw = await expectThrown(() => processor.process({ input: AUDIO, signal: null }))
 
   expectEqual(threw.category, 'service')
   expectTruthy(threw.message.includes('45000000'))
@@ -206,12 +201,7 @@ test('Doubao requires the documented business status header', async () => {
 
   const resolved = resolveDoubao()
   const processor = doubaoProvider.create(resolved.config, { key: 'doubao-secret' }, { transport })
-  let threw = null
-  try {
-    await processor.process({ input: AUDIO, signal: null })
-  } catch (error) {
-    threw = error
-  }
+  const threw = await expectThrown(() => processor.process({ input: AUDIO, signal: null }))
 
   expectEqual(threw.category, 'invalid-response')
 })

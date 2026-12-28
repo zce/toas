@@ -37,7 +37,7 @@ test('every relative JavaScript import resolves', () => {
 })
 
 test('runtime-agnostic core never imports Host, UI, or GI modules', () => {
-  for (const file of ['core/process.js', 'core/error.js', ...listJs('core/providers')]) {
+  for (const file of ['core/process.js', 'core/error.js', 'core/config.js', 'core/signal.js', 'core/wav.js', ...listJs('core/providers')]) {
     const source = decoder.decode(Gio.File.new_for_path(`${root}/${file}`).load_contents(null)[1])
     for (const match of source.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
       const spec = match[1]
