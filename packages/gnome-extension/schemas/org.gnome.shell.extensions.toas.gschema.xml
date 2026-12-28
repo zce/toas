@@ -39,6 +39,12 @@
       <description>Keep new voice input text and recordings out of local history until disabled</description>
     </key>
 
+    <key name="hud-theme" type="s">
+      <default>'braid'</default>
+      <summary>HUD theme</summary>
+      <description>Visual theme used by the voice HUD across recording, processing and exit states</description>
+    </key>
+
     <key name="history-limit" type="u">
       <range min="1" max="1000"/>
       <default>30</default>

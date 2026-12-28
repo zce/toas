@@ -1,4 +1,6 @@
-const ERROR_HIDE_MS = 2400
+import { HUD_TIMING } from './hud/engine.js'
+
+const ERROR_HIDE_MS = HUD_TIMING.errorAutoHideMs
 
 const STATE_LABELS = {
   transcribing: 'Transcribing…',
@@ -27,6 +29,10 @@ export class ToasOverlayPresenter {
 
   setPrivate(enabled) {
     this._view.setPrivate(Boolean(enabled))
+  }
+
+  setHudTheme(id) {
+    this._view.setHudTheme(id)
   }
 
   render(state, message = '') {

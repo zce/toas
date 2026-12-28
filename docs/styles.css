@@ -455,7 +455,7 @@ h3 {
   height: 0;
 }
 
-.demo-matrix-pill {
+.demo-hud-pill {
   --demo-hud-scale: 1.2;
   position: absolute;
   left: 0;
@@ -473,9 +473,9 @@ h3 {
   touch-action: manipulation;
 }
 
-.demo-matrix-pill:disabled { cursor: default; }
-.demo-matrix-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-.demo-matrix-pill canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
+.demo-hud-pill:disabled { cursor: default; }
+.demo-hud-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.demo-hud-pill canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
 
 .demo-sound-toggle {
   position: absolute;
@@ -1223,7 +1223,7 @@ footer {
   .demo-editor-window { width: calc(100% - 24px); top: 38px; height: 245px; }
   .demo-editor-body { padding: 18px 17px; font-size: 11px; line-height: 1.6; }
   .demo-hud-anchor { bottom: 39px; }
-  .demo-matrix-pill { --demo-hud-scale: 1.1; width: 162.8px; height: 39.6px; }
+  .demo-hud-pill { --demo-hud-scale: 1.1; width: 162.8px; height: 39.6px; }
   .demo-sound-toggle { right: 10px; bottom: 10px; }
 
   .provider-summary > div {

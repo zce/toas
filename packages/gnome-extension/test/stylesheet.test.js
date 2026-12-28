@@ -6,8 +6,8 @@
 
 import GLib from 'gi://GLib'
 
-import { HUD_HEIGHT } from '../ui/matrix-hud.js'
-import { expectEqual, run, test } from './harness.js'
+import { HUD_HEIGHT, HUD_THEMES } from '../ui/hud/engine.js'
+import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 const rootDir = GLib.get_current_dir()
 
@@ -46,9 +46,13 @@ test('every stylesheet.css class is referenced by Shell-side code', () => {
   // Classes the Shell theme itself owns; toas styles only decorate them.
   const shellTheme = new Set(['panel-button', 'icon-button', 'system-status-icon', 'card', 'inline', 'warning', 'popup-menu-content'])
 
-  const sources = ['extension.js', 'ui/indicator.js', 'ui/overlay.js', 'ui/matrix-overlay.js'].map(f => read(`${rootDir}/${f}`)).join('\n')
+  const sources = ['extension.js', 'ui/indicator.js', 'ui/overlay-presenter.js', 'ui/hud/overlay.js'].map(f => read(`${rootDir}/${f}`)).join('\n')
 
   const used = usedClasses(sources)
+  // Theme classes are applied dynamically from the resolved HUD theme id.
+  if (sources.includes('toas-hud-theme-${')) {
+    for (const theme of HUD_THEMES) used.add(`toas-hud-theme-${theme.id}`)
+  }
   const dead = [...defined].filter(c => !used.has(c) && !shellTheme.has(c))
 
   expectEqual(dead.sort().join(','), '', `unused classes: ${dead.join(', ')}`)
@@ -77,13 +81,20 @@ test('every prefs.css class is referenced by Preferences code', () => {
   expectEqual(/\.toas-entry-row\s+text\s*>\s*placeholder\s*\{[^}]*opacity:\s*var\(--dim-opacity\);/.test(css), true)
 })
 
-test('matrix capsule keeps the compact circular profile in error state', () => {
+test('HUD theme CSS hooks cover every shipped theme', () => {
   const css = read(`${rootDir}/stylesheet.css`)
-  const view = read(`${rootDir}/ui/matrix-overlay.js`)
+  for (const theme of HUD_THEMES) {
+    expectTruthy(new RegExp(`\\.toas-hud-theme-${theme.id}\\b`).test(css), `missing CSS hook for ${theme.id}`)
+  }
+})
 
-  const radius = css.match(/\.toas-matrix-overlay\s*\{[^}]*border-radius:\s*(\d+)px;/)
+test('HUD capsule keeps the compact circular profile in error state', () => {
+  const css = read(`${rootDir}/stylesheet.css`)
+  const view = read(`${rootDir}/ui/hud/overlay.js`)
+
+  const radius = css.match(/\.toas-hud-overlay\s*\{[^}]*border-radius:\s*(\d+)px;/)
   expectEqual(Number(radius?.[1]) * 2 >= HUD_HEIGHT, true)
-  expectEqual(/\.toas-matrix-error-label\s*\{[^}]*padding:\s*0\s+16px\s*;/.test(css), true)
+  expectEqual(/\.toas-hud-error-label\s*\{[^}]*padding:\s*0\s+16px\s*;/.test(css), true)
   expectEqual(/this\._overlay\s*=\s*new\s+St\.Button\(\{[\s\S]*?\bheight:\s*HUD_HEIGHT\b/.test(view), true)
 })
 

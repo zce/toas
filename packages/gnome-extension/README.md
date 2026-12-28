@@ -36,7 +36,7 @@ record -> transcribe -> optional refine -> focused application
 ```
 
 The extension lives in the GNOME top bar. Hold the default `Ctrl+Shift+Space`, speak,
-and release the modifiers. A compact dot-matrix overlay shows live voice activity and
+and release the modifiers. A compact HUD overlay shows live voice activity and
 processing status without opening another application.
 
 ## Cloud Intelligence, Local Lightness
@@ -196,6 +196,20 @@ Doubao with `volc.bigasr.auc_turbo` (BigASR Flash) and MiMo with
 
 Looking for a starting point? See [Recipes](../../docs/recipes.md) for practical Context and
 Refine Instructions you can copy, combine, and adapt.
+
+### HUD theme
+
+Choose the voice HUD appearance in **General → Appearance → HUD theme**:
+
+- **Braid** (default) — braided dual-trace oscilloscope with phosphor persistence.
+- **Ribbon** — soft twin flowing ribbons with a brighter core.
+- **Bloom** — symmetric center-out energy columns with a soft glowing core.
+- **Reel** — rigid scrolling twin angular strands on a fixed 30 Hz sampling clock.
+
+One theme applies across recording, processing, and exit states. Stage semantics,
+timings, Private mode's violet palette, the amber CANCEL interaction, error handling, and
+reduced-motion behavior stay consistent across themes. Unknown or removed theme values fall
+back to Braid.
 
 ### Context
 

@@ -36,6 +36,10 @@ _Avoid_: Processing pattern, Flow, Pulse, Sweep (as stage names)
 The visual motion assigned to a Processing stage by the HUD: Flow for Transcribing, Pulse for Refining, and Sweep for Inserting or Copying. Patterns are presentation details, not product stages or host states.
 _Avoid_: Processing stage, host state
 
+**HUD theme**:
+A user-selected visual style for the HUD across recording, processing, and exit states. Themes change stage-specific dot-field styling while preserving Processing stages, Processing patterns, Private mode's violet palette, the amber CANCEL interaction, error layout and timing, completion and cancel exits, and reduced-motion behavior.
+_Avoid_: Stage theme, processing pattern theme, HUD mode
+
 **Your words**:
 The friendly user-facing label for saved voice-input results.
 _Avoid_: Recent voice inputs, session history

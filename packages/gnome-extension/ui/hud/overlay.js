@@ -5,38 +5,40 @@ import St from 'gi://St'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 
 import {
+  DEFAULT_HUD_THEME,
   HUD_EXIT_WIDTH,
+  HUD_FPS,
   HUD_HEIGHT,
   HUD_PROCESS_WIDTH,
   HUD_RECORD_WIDTH,
-  MATRIX_FPS,
-  MatrixHoverIntent,
-  MatrixRenderer,
-  MatrixSignal,
+  HUD_TIMING,
+  HoverIntent,
+  HudRenderer,
+  HudSignal,
+  getHudTheme,
   processingPatternForState
-} from './matrix-hud.js'
-import { calculateOverlayPosition, selectMonitor } from './placement.js'
+} from './engine.js'
+import { calculateOverlayPosition, selectMonitor } from '../placement.js'
 
 const BOTTOM_MARGIN = 112
-const ENTER_MS = 370
-const COMPLETE_MS = 400
-const CANCEL_MS = 230
-const QUICK_EXIT_MS = 180
 const GLOW_OPACITY = 255
+const GLOW_ENTER_MS = 300
+const GLOW_FADE_MS = 180
+const OVERLAY_FADE_MS = 240
 
-export class MatrixOverlayView {
-  constructor() {
-    this._signal = new MatrixSignal()
-    this._renderer = new MatrixRenderer()
+export class HudOverlayView {
+  constructor(hudTheme = DEFAULT_HUD_THEME) {
+    this._signal = new HudSignal()
+    this._renderer = new HudRenderer(hudTheme)
     this._hover = 0
     this._pointer = 0.5
     this._press = 0
     this._pressTarget = 0
-    this._hoverIntent = new MatrixHoverIntent()
+    this._hoverIntent = new HoverIntent()
     this._timer = 0
     this._cancelRequested = false
     this._exitStarted = 0
-    this._exitDuration = COMPLETE_MS
+    this._exitDuration = HUD_TIMING.completeMs
     this._exitProgress = 0
     this._mode = 'hidden'
     this._monitorIndex = null
@@ -44,34 +46,35 @@ export class MatrixOverlayView {
     this._hiding = false
     this._privateMode = false
     this._destroyed = false
+    this._themeClass = null
 
     this._glow = new St.Widget({
-      style_class: 'toas-matrix-glow',
+      style_class: 'toas-hud-glow',
       visible: false,
       reactive: false,
       can_focus: false,
       opacity: 0
     })
 
-    this._matrix = new St.DrawingArea({
-      name: 'toas-matrix-canvas',
+    this._canvas = new St.DrawingArea({
+      name: 'toas-hud-canvas',
       width: HUD_RECORD_WIDTH,
       height: HUD_HEIGHT,
       y_align: Clutter.ActorAlign.CENTER
     })
-    this._matrix.connect('repaint', area => this._repaint(area))
+    this._canvas.connect('repaint', area => this._repaint(area))
 
-    this._error = new St.Label({ style_class: 'toas-matrix-error-label', visible: false, y_align: Clutter.ActorAlign.CENTER })
+    this._error = new St.Label({ style_class: 'toas-hud-error-label', visible: false, y_align: Clutter.ActorAlign.CENTER })
     this._error.get_clutter_text().set_ellipsize(Pango.EllipsizeMode.END)
     this._error.get_clutter_text().set_single_line_mode(true)
 
     const content = new St.BoxLayout()
-    content.add_child(this._matrix)
+    content.add_child(this._canvas)
     content.add_child(this._error)
 
     this._overlay = new St.Button({
-      name: 'toas-matrix-overlay',
-      style_class: 'toas-matrix-overlay',
+      name: 'toas-hud-overlay',
+      style_class: 'toas-hud-overlay',
       height: HUD_HEIGHT,
       child: content,
       visible: false,
@@ -80,8 +83,10 @@ export class MatrixOverlayView {
       can_focus: true,
       accessible_name: 'Cancel voice input'
     })
+    this._syncThemeSurface()
+
     this._overlay.connect('clicked', () => {
-      if (!this._hiding && this._isMatrixMode()) {
+      if (!this._hiding && this._isHudMode()) {
         // A stationary click only arms the cancel glyph; the second click
         // (or a hover followed by one click) cancels the live voice input.
         if (!this._hoverIntent.active) {
@@ -94,7 +99,7 @@ export class MatrixOverlayView {
       }
     })
     this._overlay.connect('motion-event', (_actor, event) => {
-      if (!this._hiding && this._isMatrixMode()) {
+      if (!this._hiding && this._isHudMode()) {
         const [x, y] = event.get_coords()
         const actorX = this._overlay.get_transformed_position()[0]
         this._pointer = Math.max(0, Math.min(1, (x - actorX) / Math.max(1, this._overlay.width)))
@@ -112,7 +117,7 @@ export class MatrixOverlayView {
       return Clutter.EVENT_PROPAGATE
     })
     this._overlay.connect('button-press-event', (_actor, event) => {
-      if (!this._hiding && this._isMatrixMode() && event.get_button() === Clutter.BUTTON_PRIMARY) {
+      if (!this._hiding && this._isHudMode() && event.get_button() === Clutter.BUTTON_PRIMARY) {
         this._pressTarget = 1
         this._syncInteraction()
       }
@@ -135,17 +140,36 @@ export class MatrixOverlayView {
     this._reposition()
   }
 
-  _isMatrixMode() {
+  _isHudMode() {
     return this._mode === 'recording' || this._mode === 'busy'
   }
 
+  _syncThemeSurface(theme = this._renderer.theme) {
+    if (this._themeClass) {
+      for (const actor of [this._glow, this._overlay]) {
+        if (actor) actor.remove_style_class_name(this._themeClass)
+      }
+    }
+    this._themeClass = `toas-hud-theme-${theme.id}`
+    for (const actor of [this._glow, this._overlay]) {
+      if (actor) actor.add_style_class_name(this._themeClass)
+    }
+  }
+
   _syncPrivateSurface() {
-    const active = this._privateMode && this._isMatrixMode()
+    const active = this._privateMode && this._isHudMode()
     for (const actor of [this._glow, this._overlay]) {
       if (!actor) continue
-      if (active) actor.add_style_class_name('toas-matrix-private')
-      else actor.remove_style_class_name('toas-matrix-private')
+      if (active) actor.add_style_class_name('toas-hud-private')
+      else actor.remove_style_class_name('toas-hud-private')
     }
+  }
+
+  setHudTheme(id) {
+    if (!this._renderer) return
+    const theme = this._renderer.setTheme(id)
+    this._syncThemeSurface(getHudTheme(theme.id))
+    this._canvas?.queue_repaint()
   }
 
   setPrivate(enabled) {
@@ -153,7 +177,7 @@ export class MatrixOverlayView {
     if (this._privateMode === next) return
     this._privateMode = next
     this._syncPrivateSurface()
-    this._matrix.queue_repaint()
+    this._canvas.queue_repaint()
   }
 
   render(state, message = '') {
@@ -170,7 +194,7 @@ export class MatrixOverlayView {
     const targetPress = !this._hiding && this._pressTarget ? 1 : 0
     this._hover = targetHover
     this._press = targetPress
-    this._matrix.queue_repaint()
+    this._canvas.queue_repaint()
   }
 
   setMode(mode) {
@@ -178,28 +202,30 @@ export class MatrixOverlayView {
     this._mode = mode
     const animated = St.Settings.get().enable_animations
 
-    const matrixVisible = this._isMatrixMode()
-    this._matrix.visible = matrixVisible
+    const hudVisible = this._isHudMode()
+    this._canvas.visible = hudVisible
     this._error.visible = mode === 'error'
-    this._overlay.reactive = matrixVisible
-    this._overlay.can_focus = matrixVisible
+    if (mode === 'error') this._overlay.add_style_class_name('toas-hud-error')
+    else this._overlay.remove_style_class_name('toas-hud-error')
+    this._overlay.reactive = hudVisible
+    this._overlay.can_focus = hudVisible
 
     this._syncPrivateSurface()
-    const sameVisibleMode = matrixVisible && mode === previousMode && !this._hiding
-    if (matrixVisible) {
+    const sameVisibleMode = hudVisible && mode === previousMode && !this._hiding
+    if (hudVisible) {
       if (mode !== previousMode || this._hiding) {
         const targetWidth = mode === 'recording' ? HUD_RECORD_WIDTH : HUD_PROCESS_WIDTH
-        this._matrix.remove_all_transitions()
+        this._canvas.remove_all_transitions()
         if (!this._hiding && previousMode === 'recording' && mode === 'busy' && animated) {
-          this._matrix.ease({ width: targetWidth, duration: 260, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE })
+          this._canvas.ease({ width: targetWidth, duration: HUD_TIMING.processResizeMs, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE })
         } else {
-          this._matrix.width = targetWidth
+          this._canvas.width = targetWidth
         }
       }
-      this._matrix.queue_repaint()
+      this._canvas.queue_repaint()
     } else {
-      this._matrix.remove_all_transitions()
-      this._fadeGlowOut(180)
+      this._canvas.remove_all_transitions()
+      this._fadeGlowOut(GLOW_FADE_MS)
       this._stopAnimation()
     }
     if (!sameVisibleMode) this._reposition()
@@ -223,7 +249,7 @@ export class MatrixOverlayView {
     this._press = 0
     this._pressTarget = 0
     this._hoverIntent.reset()
-    this._matrix.queue_repaint()
+    this._canvas.queue_repaint()
   }
 
   setLevel(rms) {
@@ -233,7 +259,7 @@ export class MatrixOverlayView {
 
   show() {
     const animated = St.Settings.get().enable_animations
-    const matrixMode = this._isMatrixMode()
+    const hudMode = this._isHudMode()
     if (!this._overlay.visible || this._hiding) {
       const [x, y] = global.get_pointer()
       this._hoverIntent.reset(x, y)
@@ -249,34 +275,34 @@ export class MatrixOverlayView {
     this._setCompositingHeld(true)
     this._reposition()
 
-    if (matrixMode) {
+    if (hudMode) {
       const alreadyVisible = this._glow.visible
       this._glow.remove_all_transitions()
       this._glow.show()
       if (animated) {
         if (!alreadyVisible) this._glow.opacity = 0
-        this._glow.ease({ opacity: GLOW_OPACITY, duration: 300, mode: Clutter.AnimationMode.EASE_OUT_CUBIC })
+        this._glow.ease({ opacity: GLOW_OPACITY, duration: GLOW_ENTER_MS, mode: Clutter.AnimationMode.EASE_OUT_CUBIC })
       } else {
         this._glow.opacity = GLOW_OPACITY
       }
     }
 
-    this._overlay.reactive = matrixMode
+    this._overlay.reactive = hudMode
     if (!this._overlay.visible) {
-      const finalWidth = this._matrix.width
-      if (matrixMode && animated) this._matrix.width = HUD_HEIGHT
+      const finalWidth = this._canvas.width
+      if (hudMode && animated) this._canvas.width = HUD_HEIGHT
       this._overlay.show()
       if (animated) {
-        if (matrixMode) this._matrix.ease({ width: finalWidth, duration: ENTER_MS, mode: Clutter.AnimationMode.EASE_OUT_CUBIC })
+        if (hudMode) this._canvas.ease({ width: finalWidth, duration: HUD_TIMING.enterMs, mode: Clutter.AnimationMode.EASE_OUT_CUBIC })
         this._overlay.opacity = 0
-        this._overlay.ease({ opacity: 255, duration: 240, mode: Clutter.AnimationMode.EASE_OUT_CUBIC })
+        this._overlay.ease({ opacity: 255, duration: OVERLAY_FADE_MS, mode: Clutter.AnimationMode.EASE_OUT_CUBIC })
       } else {
         this._overlay.opacity = 255
       }
     } else {
       this._overlay.opacity = 255
     }
-    if (matrixMode) this._startAnimation()
+    if (hudMode) this._startAnimation()
   }
 
   hide() {
@@ -286,19 +312,21 @@ export class MatrixOverlayView {
     this._hoverIntent.reset()
     this._pressTarget = 0
     this._overlay.remove_all_transitions()
-    this._matrix.remove_all_transitions()
+    this._canvas.remove_all_transitions()
 
     if (!St.Settings.get().enable_animations) {
       this._finishHide()
       return
     }
 
-    this._exitDuration = this._cancelRequested ? CANCEL_MS : this._mode === 'busy' ? COMPLETE_MS : QUICK_EXIT_MS
+    this._exitDuration = this._cancelRequested
+      ? HUD_TIMING.cancelMs
+      : this._mode === 'busy' ? HUD_TIMING.completeMs : HUD_TIMING.quickExitMs
     this._exitStarted = GLib.get_monotonic_time()
     this._fadeGlowOut(this._exitDuration)
 
-    if (this._matrix.visible) {
-      this._matrix.ease({ width: HUD_EXIT_WIDTH, duration: this._exitDuration, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE })
+    if (this._canvas.visible) {
+      this._canvas.ease({ width: HUD_EXIT_WIDTH, duration: this._exitDuration, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE })
     }
     this._overlay.ease({
       opacity: 0,
@@ -348,14 +376,14 @@ export class MatrixOverlayView {
   _startAnimation() {
     if (this._timer) return
     let previous = GLib.get_monotonic_time()
-    this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, Math.round(1000 / MATRIX_FPS), () => {
-      if (this._destroyed || !this._overlay.visible || !this._isMatrixMode()) {
+    this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, Math.round(1000 / HUD_FPS), () => {
+      if (this._destroyed || !this._overlay.visible || !this._isHudMode()) {
         this._timer = 0
         return GLib.SOURCE_REMOVE
       }
       const animated = St.Settings.get().enable_animations
       const now = GLib.get_monotonic_time()
-      if (!animated && now - previous < 120000) return GLib.SOURCE_CONTINUE
+      if (!animated && now - previous < HUD_TIMING.reducedRepaintMs * 1000) return GLib.SOURCE_CONTINUE
       const dt = Math.min(animated ? 0.1 : 0.16, (now - previous) / 1000000)
       previous = now
       this._signal.advance(dt, this._mode, !animated)
@@ -371,7 +399,7 @@ export class MatrixOverlayView {
         this._hover = targetHover
         this._press = targetPress
       }
-      this._matrix.queue_repaint()
+      this._canvas.queue_repaint()
       return GLib.SOURCE_CONTINUE
     })
   }
@@ -384,7 +412,7 @@ export class MatrixOverlayView {
   }
 
   _repaint(area) {
-    if (!this._isMatrixMode()) return
+    if (!this._isHudMode()) return
     const cr = area.get_context()
     try {
       const [w, h] = area.get_surface_size()
@@ -436,7 +464,7 @@ export class MatrixOverlayView {
     this._destroyed = true
     this._stopAnimation()
     this._renderer?.clear()
-    this._matrix?.remove_all_transitions()
+    this._canvas?.remove_all_transitions()
     this._glow?.remove_all_transitions()
     this._overlay?.remove_all_transitions()
     this._setCompositingHeld(false)
@@ -447,7 +475,7 @@ export class MatrixOverlayView {
         actor.destroy()
       }
     }
-    this._overlay = this._glow = this._matrix = this._error = this._signal = this._renderer = this._onCancelRequested = null
+    this._overlay = this._glow = this._canvas = this._error = this._signal = this._renderer = this._onCancelRequested = this._themeClass = null
     this._hoverIntent?.reset()
     this._hoverIntent = null
   }

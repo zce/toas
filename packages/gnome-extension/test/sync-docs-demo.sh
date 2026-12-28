@@ -3,10 +3,34 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-src=ui/matrix-hud.js
+src=ui/hud/engine.js
+themes=(ui/hud/theme-braid.js ui/hud/theme-ribbon.js ui/hud/theme-bloom.js ui/hud/theme-reel.js)
 demo=../../docs/interactive-demo.js
-begin='// BEGIN SYNCED: packages/gnome-extension/ui/matrix-hud.js'
-end='// END SYNCED: packages/gnome-extension/ui/matrix-hud.js'
+begin='// BEGIN SYNCED: packages/gnome-extension/ui/hud/engine.js'
+end='// END SYNCED: packages/gnome-extension/ui/hud/engine.js'
+
+emit_synced() {
+  echo "$begin"
+  local theme
+  for theme in "${themes[@]}"; do
+    echo "// --- ${theme} ---"
+    awk '
+      /^export default [A-Za-z][A-Za-z0-9_]*$/ { next }
+      { print }
+    ' "$theme"
+  done
+  echo "// --- ${src} ---"
+  awk '
+    /^import .*theme-.*[.]js/ { next }
+    { sub(/^export /, ""); print }
+  ' "$src"
+  echo "$end"
+}
+
+if [ "${1:-}" = "--render" ]; then
+  emit_synced
+  exit 0
+fi
 
 if [ ! -f "$demo" ]; then
   echo "skipped: $demo not present"
@@ -16,22 +40,19 @@ fi
 grep -Fqx "$begin" "$demo" || { echo "missing begin marker in $demo"; exit 1; }
 grep -Fqx "$end" "$demo" || { echo "missing end marker in $demo"; exit 1; }
 
+block=$(mktemp)
 tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-awk -v begin="$begin" -v end="$end" -v src="$src" '
+trap 'rm -f "$block" "$tmp"' EXIT
+emit_synced > "$block"
+awk -v begin="$begin" -v end="$end" -v block="$block" '
   $0 == begin {
     if (seen) {
       failed = 1
       exit 1
     }
     seen = 1
-    print
-    while ((getline line < src) > 0) {
-      sub(/^export /, "", line)
-      print line
-    }
-    close(src)
-    print end
+    while ((getline line < block) > 0) print line
+    close(block)
     skipping = 1
     next
   }
@@ -49,4 +70,4 @@ awk -v begin="$begin" -v end="$end" -v src="$src" '
   }
 ' "$demo" > "$tmp"
 cat "$tmp" > "$demo"
-echo "synced $src -> $demo"
+echo "synced $src and its themes -> $demo"

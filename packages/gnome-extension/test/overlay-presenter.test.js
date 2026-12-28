@@ -1,6 +1,6 @@
 // Overlay presenter state machine against a fake view.
 
-import { ToasOverlayPresenter } from '../ui/overlay.js'
+import { ToasOverlayPresenter } from '../ui/overlay-presenter.js'
 import { expectEqual, run, test } from './harness.js'
 
 class FakeOverlayView {
@@ -13,6 +13,7 @@ class FakeOverlayView {
     this.showCalls = 0
     this.resetCalls = 0
     this.destroyed = 0
+    this.themes = []
   }
   render(state, message) { this.renders.push({ state, message }) }
   setMode(mode) { this.modes.push(mode) }
@@ -22,6 +23,7 @@ class FakeOverlayView {
   resetLevels() { this.resetCalls++ }
   setPrivate(enabled) { this.privateFlags.push(enabled) }
   setMonitor(index) { this.monitors.push(index) }
+  setHudTheme(id) { this.themes.push(id) }
   setOnCancelRequested(handler) { this.onCancelRequested = handler }
   destroy() { this.destroyed++ }
 }
@@ -96,6 +98,9 @@ test('busy states emit truthful stage labels and private mode delegates cleanly'
 
   presenter.setMonitor(2)
   expectEqual(view.monitors, [2])
+  presenter.setHudTheme('ribbon')
+  presenter.setHudTheme('unknown')
+  expectEqual(view.themes, ['ribbon', 'unknown'])
   presenter.destroy()
 })
 

@@ -78,9 +78,9 @@
   margin-right: 8px;
 }
 
-/* --- Matrix HUD (ui/matrix-overlay.js) -------------------------------------- */
+/* --- HUD overlay (ui/hud/overlay.js) --------------------------------------- */
 
-.toas-matrix-glow {
+.toas-hud-glow {
   width: 220px;
   height: 60px;
   border-radius: 99px;
@@ -88,11 +88,11 @@
   box-shadow: 0 5px 60px 9px rgba(67, 101, 224, 0.12);
 }
 
-.toas-matrix-glow.toas-matrix-private {
+.toas-hud-glow.toas-hud-private {
   box-shadow: 0 5px 60px 9px rgba(146, 112, 255, 0.16);
 }
 
-.toas-matrix-overlay {
+.toas-hud-overlay {
   font-family: 'Maple Mono', sans-serif;
   border: 1px solid rgba(255, 255, 255, 0.04);
   border-radius: 99px;
@@ -100,14 +100,35 @@
   box-shadow: 0 3px 14px rgba(3, 7, 17, 0.74);
 }
 
-.toas-matrix-overlay.toas-matrix-private {
+.toas-hud-overlay.toas-hud-private {
   border-color: rgba(196, 178, 255, 0.14);
   background-color: rgba(50, 49, 60, 0.98);
 }
 
-.toas-matrix-error-label {
+.toas-hud-error-label {
   max-width: 288px;
   padding: 0 16px;
   font-size: 12px;
   color: rgba(255, 255, 255, 0.92);
+}
+
+/* Subtle per-theme error accents; the error capsule layout and label stay
+   shared across every theme. */
+.toas-hud-overlay.toas-hud-theme-braid.toas-hud-error {
+  border-color: rgba(135, 192, 255, 0.14);
+}
+
+.toas-hud-overlay.toas-hud-theme-ribbon.toas-hud-error {
+  border-color: rgba(112, 222, 255, 0.16);
+  box-shadow: 0 3px 14px rgba(3, 7, 17, 0.74), 0 5px 26px 3px rgba(112, 222, 255, 0.08);
+}
+
+.toas-hud-overlay.toas-hud-theme-bloom.toas-hud-error {
+  border-color: rgba(135, 192, 255, 0.16);
+  box-shadow: 0 3px 14px rgba(3, 7, 17, 0.74), 0 0 18px 2px rgba(135, 192, 255, 0.10);
+}
+
+.toas-hud-overlay.toas-hud-theme-reel.toas-hud-error {
+  border-color: rgba(174, 148, 255, 0.16);
+  box-shadow: 0 3px 14px rgba(3, 7, 17, 0.74), 0 1px 0 rgba(135, 192, 255, 0.18);
 }

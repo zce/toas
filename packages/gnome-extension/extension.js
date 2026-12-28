@@ -14,8 +14,8 @@ import { TextPaster } from './host/output.js'
 import { CoreRunner } from './host/runner.js'
 import { ConfirmDialog } from './ui/dialog.js'
 import { ToasIndicator } from './ui/indicator.js'
-import { MatrixOverlayView } from './ui/matrix-overlay.js'
-import { ToasOverlayPresenter } from './ui/overlay.js'
+import { HudOverlayView } from './ui/hud/overlay.js'
+import { ToasOverlayPresenter } from './ui/overlay-presenter.js'
 
 // Composition root: builds collaborators on enable and tears everything down on disable.
 export default class ToasExtension extends Extension {
@@ -41,7 +41,12 @@ export default class ToasExtension extends Extension {
       ))
       this._indicator.setPrivateMode(this._settings.get_boolean('private-mode'))
 
-      this._overlay = new ToasOverlayPresenter({ view: new MatrixOverlayView() })
+      this._overlay = new ToasOverlayPresenter({
+        view: new HudOverlayView(this._settings.get_string('hud-theme'))
+      })
+      this._signalIds.push(this._settings.connect('changed::hud-theme', () =>
+        this._overlay?.setHudTheme(this._settings.get_string('hud-theme'))
+      ))
       this._coreRunner = new CoreRunner({ settings: this._settings })
       this._output = new TextPaster(this._settings)
       try {
