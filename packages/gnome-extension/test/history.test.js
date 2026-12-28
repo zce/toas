@@ -10,35 +10,11 @@ import {
   previewText,
   readRecentHistory
 } from '../host/history.js'
+import { FakeSettings } from './fakes.js'
 import { expectEqual, expectTruthy, run, test } from './harness.js'
 
 const tmpRoot = GLib.dir_make_tmp('toas-history-test-XXXXXX')
 GLib.setenv('XDG_STATE_HOME', tmpRoot, true)
-
-class FakeSettings {
-  constructor(values = {}) {
-    this.values = { 'history-limit': 30, 'recording-limit': 20, ...values }
-    this.handlers = new Map()
-    this.nextId = 1
-  }
-
-  get_uint(key) { return Number(this.values[key] ?? 0) }
-
-  set_uint(key, value) {
-    this.values[key] = Number(value)
-    for (const { signal, callback } of this.handlers.values()) {
-      if (signal === 'changed' || signal === `changed::${key}`) callback(this, key)
-    }
-  }
-
-  connect(signal, callback) {
-    const id = this.nextId++
-    this.handlers.set(id, { signal, callback })
-    return id
-  }
-
-  disconnect(id) { this.handlers.delete(id) }
-}
 
 function fileMode(path) {
   const info = Gio.File.new_for_path(path).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null)

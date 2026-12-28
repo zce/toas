@@ -17,7 +17,7 @@ export const AUDIO_QUALITY_PRESETS = Object.freeze({
 });
 
 export const DEFAULT_AUDIO_QUALITY = "standard";
-export const DEFAULT_SAMPLE_RATE = 16000;
+export const DEFAULT_SAMPLE_RATE = AUDIO_QUALITY_PRESETS.standard;
 export const DEFAULT_MINIMUM_RECORDING_DURATION_MS = 600;
 export const MINIMUM_RECORDING_DURATION_MIN_MS = 200;
 export const MINIMUM_RECORDING_DURATION_MAX_MS = 2000;
@@ -183,29 +183,8 @@ export function createAudioInput(input, { fallbackSampleRate = DEFAULT_SAMPLE_RA
   };
 }
 
-// Generates a short silent PCM16 WAV used for Provider connection checks.
-export function createSilentWav(sampleRate = DEFAULT_SAMPLE_RATE, durationMs = 250) {
-  const rate =
-    Number.isFinite(sampleRate) && sampleRate > 0 ? Math.round(sampleRate) : DEFAULT_SAMPLE_RATE;
-  const duration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
-  const dataBytes = Math.floor((rate * duration) / 1000) * 2;
-  const wav = new Uint8Array(44 + dataBytes);
-  const view = new DataView(wav.buffer);
-  writeAscii(wav, 0, "RIFF");
-  view.setUint32(4, 36 + dataBytes, true);
-  writeAscii(wav, 8, "WAVE");
-  writeAscii(wav, 12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, rate, true);
-  view.setUint32(28, rate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeAscii(wav, 36, "data");
-  view.setUint32(40, dataBytes, true);
-  return wav;
-}
+// Silent PCM16 WAV for Provider connection checks lives in Core.
+export { createSilentWav } from "../../core/wav.js";
 
 export function toUint8Array(value) {
   if (value instanceof Uint8Array) {
@@ -229,10 +208,4 @@ function ascii(bytes, offset, length) {
     value += String.fromCharCode(bytes[offset + index]);
   }
   return value;
-}
-
-function writeAscii(bytes, offset, value) {
-  for (let index = 0; index < value.length; index += 1) {
-    bytes[offset + index] = value.charCodeAt(index);
-  }
 }

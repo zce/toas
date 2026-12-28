@@ -24,6 +24,17 @@ export function expectTruthy(value, message = '') {
   }
 }
 
+export async function expectThrown(fn) {
+  let threw = null
+  try {
+    await fn()
+  } catch (error) {
+    threw = error
+  }
+  if (!threw) throw new Error('Expected function to throw')
+  return threw
+}
+
 export async function run() {
   let failed = 0
   for (const { name, fn } of tests) {

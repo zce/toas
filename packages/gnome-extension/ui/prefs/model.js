@@ -1,8 +1,8 @@
 // Pure Preferences view-model helpers, option tables, placeholders, and AI
 // optimization prompt builder (zero GTK imports so every rule runs headless).
 
-import { inspectSelection } from '../../core/process.js'
-import { activeEnvVar, primaryReady, refineProviderIdFor } from '../../host/config.js'
+import { inspectProcessingSteps } from '../../core/process.js'
+import { activeEnvVar, refineProviderIdFor } from '../../host/config.js'
 import { CUE_STYLES } from '../../host/earcon-synthesis.js'
 import { PANEL_POSITION_VALUES } from '../panel-placement.js'
 
@@ -65,10 +65,6 @@ export function envPlaceholder({ fallback = '', envNames = [], activeEnv = null 
   return fallback
 }
 
-export function shouldOpenProcessingFirst(settings, providers) {
-  return !primaryReady(settings, providers)
-}
-
 export function describeOptimizationDialog(history = []) {
   const count = countUsableHistory(history)
   if (count > 0) {
@@ -78,20 +74,7 @@ export function describeOptimizationDialog(history = []) {
 }
 
 export function evaluateProcessingState({ config, coreConfig, secrets, providers, envLookup = activeEnvVar }) {
-  const primary = inspectSelection({
-    providers,
-    selection: coreConfig.primary,
-    providerValues: coreConfig.providers?.[coreConfig.primary.provider] || {},
-    role: 'primary',
-    secrets
-  })
-  const refine = inspectSelection({
-    providers,
-    selection: { provider: coreConfig.refine.provider, values: coreConfig.refine.values },
-    providerValues: coreConfig.providers?.[coreConfig.refine.provider] || {},
-    role: 'refine',
-    secrets
-  })
+  const { primary, refine } = inspectProcessingSteps(coreConfig, providers, secrets)
 
   const primaryProvider = providers.get(coreConfig.primary.provider)
   const primaryUses = Boolean(primary.capabilities?.context)
@@ -188,34 +171,31 @@ export function buildOptimizationPrompt({
   return sections.join('\n\n')
 }
 
-function countUsableHistory(entries = [], maxItems = 30) {
-  let count = 0
+function usableHistory(entries = [], maxItems = 30) {
+  const samples = []
   for (const entry of entries || []) {
     if (entry?.status !== 'ok') continue
     const raw = String(entry.transcribe?.text ?? entry.text ?? '').trim()
     const refined = String(entry.refine?.text ?? '').trim()
     if (!raw && !refined) continue
-    if (++count >= maxItems) break
+    samples.push({ raw, refined })
+    if (samples.length >= maxItems) break
   }
-  return count
+  return samples
+}
+
+function countUsableHistory(entries = [], maxItems = 30) {
+  return usableHistory(entries, maxItems).length
 }
 
 function formatHistorySamples(entries = [], maxItems = 30) {
-  const lines = []
-  for (const entry of entries || []) {
-    if (entry?.status !== 'ok') continue
-    const raw = String(entry.transcribe?.text ?? entry.text ?? '').trim()
-    const refined = String(entry.refine?.text ?? '').trim()
-    if (!raw && !refined) continue
-
-    const index = lines.length + 1
+  const lines = usableHistory(entries, maxItems).map(({ raw, refined }, index) => {
+    const number = index + 1
     if (refined && refined !== raw) {
-      lines.push(`${index}. Raw: ${singleLine(raw)}\n   Refined: ${singleLine(refined)}`)
-    } else {
-      lines.push(`${index}. ${singleLine(raw || refined)}`)
+      return `${number}. Raw: ${singleLine(raw)}\n   Refined: ${singleLine(refined)}`
     }
-    if (lines.length >= maxItems) break
-  }
+    return `${number}. ${singleLine(raw || refined)}`
+  })
   return lines.join('\n')
 }
 

@@ -5,7 +5,7 @@ import {
   createPluginTransport,
   timeoutSecondsFromMs,
 } from "../src/transport.js";
-import { AttemptSignal } from "../src/signal.js";
+import { AttemptSignal } from "../../core/signal.js";
 
 function bodyText(value) {
   return new TextEncoder().encode(JSON.stringify(value));
@@ -61,6 +61,36 @@ describe("Http.FetchAsync adapter", () => {
     expect(response.status).toBe(200);
     expect(response.headers).toEqual({ "content-type": "application/json" });
     expect(Array.from(response.body)).toEqual([1, 2, 3]);
+  });
+
+  test("accepts string request bodies and text response fallback", async () => {
+    let seenRequest = null;
+    const http = {
+      FetchAsync: async (request) => {
+        seenRequest = request;
+        return {
+          ok: true,
+          status: 200,
+          headers: {},
+          text: "plain response",
+        };
+      },
+    };
+    const transport = createPluginTransport({ http });
+    const response = await transport.send(
+      {
+        method: "POST",
+        url: "https://example.test",
+        headers: {},
+        body: "plain request",
+      },
+      new AttemptSignal(),
+      1000
+    );
+    expect(Array.from(seenRequest.bytes)).toEqual(
+      Array.from(new TextEncoder().encode("plain request"))
+    );
+    expect(new TextDecoder().decode(response.body)).toBe("plain response");
   });
 
   test("passes HTTP error responses through for Core classification", async () => {

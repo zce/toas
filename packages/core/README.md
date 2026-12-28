@@ -17,6 +17,9 @@ Hosts provide the runtime seams:
 
 - `process.js` — `process()`, Provider resolution, execution plan, trace helpers
 - `providers/` — Provider manifests, protocol mappings, and registry
+- `config.js` — shared processing-config defaults, normalization, and Core projection
+- `signal.js` — host-neutral cancellation signal
+- `wav.js` — pure PCM16 WAV header and silent WAV builders
 - `error.js` — stable processing error categories
 
 Host packages consume this source without adding host assumptions to the

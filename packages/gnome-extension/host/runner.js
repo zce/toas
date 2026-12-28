@@ -18,6 +18,7 @@ Gio._promisify(Gio.File.prototype, 'load_bytes_async', 'load_bytes_finish')
 // Slightly above the recorder's 24 MB PCM cap, so the upload limit only
 // rejects recordings the recorder would never produce.
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024
+const AUDIO_LIMIT_MESSAGE = 'Recording exceeds the ' + (MAX_AUDIO_BYTES / 1024 / 1024) + ' MB upload limit'
 const TIMEOUT_MS_BY_ROLE = Object.freeze({ primary: 30000, refine: 15000 })
 
 // Host-side seam to the Core: snapshots the current configuration, loads
@@ -33,8 +34,10 @@ export class CoreRunner {
     this._cachedConfig = null
     this._cachedSecrets = null
     this._signalIds = []
+    this._cacheEnabled = false
 
     if (typeof this._settings?.connect === 'function') {
+      this._cacheEnabled = true
       const invalidateConfig = () => {
         this._cachedConfig = null
         this._cachedReady = null
@@ -50,30 +53,22 @@ export class CoreRunner {
     }
   }
 
+  _cache(key, load) {
+    if (!this._cacheEnabled) return load()
+    this[key] ??= load()
+    return this[key]
+  }
+
   _getConfig() {
-    if (this._signalIds.length > 0) {
-      this._cachedConfig ??= snapshotProcessingConfig(this._settings, this._providers)
-      return this._cachedConfig
-    }
-    return snapshotProcessingConfig(this._settings, this._providers)
+    return this._cache('_cachedConfig', () => snapshotProcessingConfig(this._settings, this._providers))
   }
 
   _getSecrets() {
-    if (this._signalIds.length > 0) {
-      this._cachedSecrets ??= snapshotProviderSecrets(this._settings, this._providers)
-      return this._cachedSecrets
-    }
-    return snapshotProviderSecrets(this._settings, this._providers)
+    return this._cache('_cachedSecrets', () => snapshotProviderSecrets(this._settings, this._providers))
   }
 
   primaryReady() {
-    if (this._signalIds.length > 0) {
-      if (this._cachedReady === null) {
-        this._cachedReady = primaryReady(this._settings, this._providers)
-      }
-      return this._cachedReady
-    }
-    return primaryReady(this._settings, this._providers)
+    return this._cache('_cachedReady', () => primaryReady(this._settings, this._providers))
   }
 
   // Opportunistically warms DNS/TCP/TLS connections for the configured
@@ -124,15 +119,9 @@ export class CoreRunner {
       const wavBytes = recording.bytes
       recording.bytes = null
       if (wavBytes.byteLength > MAX_AUDIO_BYTES) {
-        throw new Error(`Recording exceeds the ${MAX_AUDIO_BYTES / 1024 / 1024} MB upload limit`)
+        throw new Error(AUDIO_LIMIT_MESSAGE)
       }
-      return {
-        kind: 'audio',
-        base64: GLib.base64_encode(wavBytes),
-        mimeType: recording.mimeType,
-        sampleRate: recording.sampleRate,
-        durationMs: recording.durationMs
-      }
+      return this._audioInput(recording, wavBytes)
     }
 
     const cancellable = new Gio.Cancellable()
@@ -148,22 +137,26 @@ export class CoreRunner {
         cancellable
       )
       if (info.get_size() > MAX_AUDIO_BYTES) {
-        throw new Error(`Recording exceeds the ${MAX_AUDIO_BYTES / 1024 / 1024} MB upload limit`)
+        throw new Error(AUDIO_LIMIT_MESSAGE)
       }
 
       const [contents] = await file.load_bytes_async(cancellable)
       if (signal?.aborted) {
         throw new Error('Processing cancelled')
       }
-      return {
-        kind: 'audio',
-        base64: GLib.base64_encode(contents.get_data()),
-        mimeType: recording.mimeType,
-        sampleRate: recording.sampleRate,
-        durationMs: recording.durationMs
-      }
+      return this._audioInput(recording, contents.get_data())
     } finally {
       signal?.removeEventListener?.('abort', onAbort)
+    }
+  }
+
+  _audioInput(recording, bytes) {
+    return {
+      kind: 'audio',
+      base64: GLib.base64_encode(bytes),
+      mimeType: recording.mimeType,
+      sampleRate: recording.sampleRate,
+      durationMs: recording.durationMs
     }
   }
 
@@ -172,6 +165,7 @@ export class CoreRunner {
       for (const id of this._signalIds) this._settings.disconnect(id)
     }
     this._signalIds = []
+    this._cacheEnabled = false
     this._cachedReady = this._cachedConfig = this._cachedSecrets = null
     this._transport?.destroy()
     this._transport = null

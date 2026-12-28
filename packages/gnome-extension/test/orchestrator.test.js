@@ -2,27 +2,10 @@
 // persistence, delivery, cancellation, and failure handling.
 
 import { ToasOrchestrator } from '../host/orchestrator.js'
-import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder } from './fakes.js'
-import { expectEqual, expectTruthy, run, test } from './harness.js'
+import { FakeHistory, FakeCore, FakeNotifier, FakeOverlay, FakePaster, FakeRecorder, FakeSettings } from './fakes.js'
+import { expectEqual, expectThrown, expectTruthy, run, test } from './harness.js'
 
 const okOutcome = recording => ({ kind: 'ok', recording })
-
-class FakeSettings {
-  constructor(values = {}) {
-    this.values = {
-      'private-mode': false,
-      'auto-paste': true,
-      'audio-quality': 'standard',
-      'minimum-recording-duration': 600,
-      ...values
-    }
-  }
-
-  get_boolean(key) { return Boolean(this.values[key]) }
-  get_string(key) { return String(this.values[key] ?? '') }
-  get_uint(key) { return Number(this.values[key] ?? 0) }
-  set_boolean(key, value) { this.values[key] = Boolean(value) }
-}
 
 function makeOrchestrator({
   recorder = new FakeRecorder(),
@@ -61,9 +44,8 @@ function waitFor(predicate, timeoutMs = 2000) {
   })
 }
 
-test('orchestrator requires its runtime collaborators', () => {
-  let threw = null
-  try {
+test('orchestrator requires its runtime collaborators', async () => {
+  const threw = await expectThrown(() =>
     new ToasOrchestrator({
       settings: new FakeSettings(),
       history: new FakeHistory(),
@@ -71,9 +53,7 @@ test('orchestrator requires its runtime collaborators', () => {
       overlay: new FakeOverlay(),
       notifier: new FakeNotifier()
     })
-  } catch (error) {
-    threw = error
-  }
+  )
 
   expectTruthy(threw)
   expectEqual(threw.message.includes('core'), true)
@@ -98,9 +78,28 @@ test('recording settings reach the recorder factory and monitor is pinned at beg
   expectEqual(received.sampleRate, 48000)
   expectEqual(received.minimumDurationMs, 600)
   expectEqual(received.recordingsDirectory, '/tmp/fake-recordings')
+  expectEqual(received.persistToDisk, true)
   expectEqual(overlay.monitors, [2])
   orchestrator.cancel()
   orchestrator.destroy()
+})
+
+test('private mode and recording-limit 0 disable disk persistence', () => {
+  for (const values of [{ 'private-mode': true }, { 'recording-limit': 0 }]) {
+    let received = null
+    const { orchestrator } = makeOrchestrator({
+      settings: new FakeSettings(values),
+      recorderFactory: options => {
+        received = options
+        return new FakeRecorder()
+      }
+    })
+
+    orchestrator.begin()
+    expectEqual(received.persistToDisk, false)
+    orchestrator.cancel()
+    orchestrator.destroy()
+  }
 })
 
 test('normal live voice input records, processes through refine stage, persists, and delivers once', async () => {

@@ -134,7 +134,7 @@ function createStep({ providers, selection, providerValues, role, secrets, runti
   return { ...resolved, processor: createProcessor({ resolved, secrets, runtime: stepRuntime }) }
 }
 
-// Pure Provider resolution path: Preferences uses inspectSelection() to show
+// Pure Provider resolution path: Settings uses inspectProcessingSteps() to show
 // live issues/capabilities; executable callers use resolveSelection().
 export function inspectSelection({ providers, selection, providerValues = {}, role, secrets = {} }) {
   const providerId = selection?.provider
@@ -179,6 +179,24 @@ export function inspectSelection({ providers, selection, providerValues = {}, ro
   return { provider, providerId, role, config: resolution.config, capabilities: resolution.capabilities, issues }
 }
 
+export function inspectProcessingSteps(coreConfig, providers, secrets = {}) {
+  const primary = inspectSelection({
+    providers,
+    selection: coreConfig.primary,
+    providerValues: coreConfig.providers?.[coreConfig.primary?.provider] || {},
+    role: 'primary',
+    secrets
+  })
+  const refine = inspectSelection({
+    providers,
+    selection: { provider: coreConfig.refine?.provider, values: coreConfig.refine?.values },
+    providerValues: coreConfig.providers?.[coreConfig.refine?.provider] || {},
+    role: 'refine',
+    secrets
+  })
+  return { primary, refine }
+}
+
 export function resolveSelection(args) {
   const { issues, ...resolved } = inspectSelection(args)
   if (issues.length > 0) {
@@ -196,6 +214,48 @@ export function createProcessor({ resolved, secrets = {}, runtime }) {
     if (value) collected[field.key] = value
   }
   return resolved.provider.create(resolved.config, collected, runtime)
+}
+
+// Runs one configured step once for a Connection test. Silent audio legitimately
+// produces no speech for primary; refine must return text.
+export async function runConnectionStep({
+  role,
+  config,
+  providers,
+  secrets,
+  runtime,
+  audioInput,
+  signal = null
+}) {
+  if (role !== 'primary' && role !== 'refine') {
+    throw processingError('configuration', `Unknown connection test role: ${String(role)}`)
+  }
+  if (role === 'refine' && !config.refine.enabled) {
+    throw processingError('configuration', 'Enable Refine first.')
+  }
+  const selection = role === 'primary'
+    ? config.primary
+    : { provider: config.refine.provider, values: config.refine.values }
+  const resolved = resolveSelection({
+    providers,
+    selection,
+    providerValues: config.providers?.[selection.provider] || {},
+    role,
+    secrets
+  })
+  const processor = createProcessor({ resolved, secrets, runtime })
+  const input = role === 'primary' ? audioInput : { kind: 'text', text: 'Reply with OK.' }
+  try {
+    await processor.process({
+      input,
+      context: { text: '' },
+      instructions: role === 'refine' ? config.refine.instructions || '' : null,
+      signal
+    })
+  } catch (error) {
+    if (role === 'primary' && error?.category === 'no-text') return
+    throw error
+  }
 }
 
 export function secretKey(providerId, fieldKey) {

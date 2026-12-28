@@ -118,8 +118,8 @@ call is made for session context.
 - Settings live in OpenCode's Store with API keys in the OS keychain; there are
   no GNOME settings, environment-variable fallbacks, or local WAV retention.
 - Processing is non-streaming; no partial transcript is shown.
-- `init.js` is a generated self-contained CommonJS bundle containing the plugin
-  source and `packages/core`. Do not edit it by hand.
+- `init.js` is a generated, minified, self-contained CommonJS bundle containing
+  the plugin source and `packages/core`. Do not edit it by hand.
 
 ## Development
 

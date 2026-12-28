@@ -32,6 +32,44 @@ if [ "${1:-}" = "--render" ]; then
   exit 0
 fi
 
+if [ "${1:-}" = "--check" ]; then
+  if [ ! -f "$demo" ]; then
+    echo "skipped: $demo not present"
+    exit 0
+  fi
+  block=$(mktemp)
+  actual=$(mktemp)
+  trap 'rm -f "$block" "$actual"' EXIT
+  emit_synced > "$block"
+  if ! awk -v begin="$begin" -v end="$end" '
+    $0 == begin {
+      if (seen) exit 1
+      seen = 1
+      inside = 1
+      print
+      next
+    }
+    $0 == end {
+      if (!seen || !inside) exit 1
+      inside = 0
+      done = 1
+      print
+      next
+    }
+    inside { print }
+    END { if (!seen || inside || !done) exit 1 }
+  ' "$demo" > "$actual"; then
+    echo "invalid sync markers in $demo" >&2
+    exit 1
+  fi
+  if diff -u "$block" "$actual" >/dev/null; then
+    exit 0
+  fi
+  echo "out of sync: $demo (run ./test/sync-docs-demo.sh)" >&2
+  diff -u "$block" "$actual" | sed -n '1,40p' >&2 || true
+  exit 1
+fi
+
 if [ ! -f "$demo" ]; then
   echo "skipped: $demo not present"
   exit 0

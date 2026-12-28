@@ -1,4 +1,4 @@
-import { wavHeader } from './wav.js'
+import { wavHeader } from '../core/wav.js'
 
 export const CUE_STYLES = ['tap', 'crystal', 'pulse', 'halo']
 export const DEFAULT_START_CUE = 'crystal'

@@ -248,7 +248,7 @@ export function buildEnvAwareEntryRow({ title, text = '', secret = false, envNam
     syncEnv()
     onChanged(row.get_text())
   })
-  return { row }
+  return row
 }
 
 export function buildTextAreaRow({

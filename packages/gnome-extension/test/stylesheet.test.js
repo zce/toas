@@ -29,7 +29,7 @@ function cssClasses(source) {
 
 function usedClasses(source) {
   const used = new Set()
-  for (const m of source.matchAll(/(?:style_class\s*[:=]|add_style_class_name|remove_style_class_name|add_css_class)\s*\(?\s*['"`]([^'"`]+)/g)) {
+  for (const m of source.matchAll(/(?:style_class\s*[:=]|add_style_class_name|remove_style_class_name|add_css_class|_setSurfaceClass)\s*\(?\s*['"`]([^'"`]+)/g)) {
     for (const name of m[1].split(/\s+/)) {
       if (name && !name.startsWith('-')) {
         used.add(name)

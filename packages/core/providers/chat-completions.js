@@ -1,15 +1,12 @@
 // Shared Chat Completions protocol support (runtime-agnostic).
 
 import { cancelledError, serviceErrorFromHttpStatus } from '../error.js'
-import { decodeJson, encodeJson, tryDecodeJson } from './provider.js'
+import { decodeJson, encodeJson, Processor, tryDecodeJson } from './provider.js'
 
-export class ChatCompletionsProcessor {
+export class ChatCompletionsProcessor extends Processor {
   constructor(provider, config, apiKey, runtime) {
-    this._provider = provider
+    super(provider, config, apiKey, runtime)
     this._label = provider.manifest.label
-    this._config = config
-    this._apiKey = apiKey
-    this._runtime = runtime
   }
 
   _refineMessages({ transcript, context, instructions }) {
@@ -56,8 +53,8 @@ export function extractContent(data) {
 export function normalizeUsage(usage) {
   if (!usage) return null
   return {
-    inputTokens: usage.prompt_tokens ?? null,
-    outputTokens: usage.completion_tokens ?? null,
+    inputTokens: usage.prompt_tokens ?? usage.input_tokens ?? null,
+    outputTokens: usage.completion_tokens ?? usage.output_tokens ?? null,
     totalTokens: usage.total_tokens ?? null
   }
 }

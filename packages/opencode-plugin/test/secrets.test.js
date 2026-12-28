@@ -3,9 +3,6 @@ import { deferred } from "./helpers.js";
 import { providers } from "../../core/providers/registry.js";
 import {
   SecretStore,
-  decodeStorageComponent,
-  encodeStorageComponent,
-  parseSecretStorageKey,
   secretFieldsFor,
   secretStorageKey,
 } from "../src/secrets.js";
@@ -34,7 +31,7 @@ function createFakeSecrets({ available = true, initial = {} } = {}) {
 }
 
 describe("secret key mapping", () => {
-  test("produces keychain-safe reversible keys", () => {
+  test("produces stable keychain-safe keys", () => {
     const samples = [
       ["qwen", "key"],
       ["openai-compatible", "key"],
@@ -51,15 +48,16 @@ describe("secret key mapping", () => {
       expect(storageKey.includes("/")).toBe(false);
       expect(seen.has(storageKey)).toBe(false);
       seen.add(storageKey);
-      const parsed = parseSecretStorageKey(storageKey);
-      expect(parsed.providerId).toBe(providerId);
-      expect(parsed.fieldKey).toBe(fieldKey);
-      expect(decodeStorageComponent(encodeStorageComponent(fieldKey))).toBe(fieldKey);
     }
     expect(secretStorageKey("qwen", "key")).toBe("providers.qwen.key");
     expect(secretStorageKey("openai-compatible", "key")).toBe(
       "providers.openai-compatible.key"
     );
+    expect(secretStorageKey("provider_with_underscore", "api.key")).toBe(
+      "providers.provider_5fwith_5funderscore.api_2ekey"
+    );
+    expect(secretStorageKey("provider", "a/b")).toBe("providers.provider.a_2fb");
+    expect(secretStorageKey("provider", "_leading")).toBe("providers.provider._5fleading");
     expect(() => secretStorageKey("", "key")).toThrow();
     expect(() => secretStorageKey("qwen", "")).toThrow();
   });

@@ -1,14 +1,13 @@
 // OpenCode Secrets keys may only contain [A-Za-z0-9._-] and cannot include
 // slashes, while Core addresses secrets as providers/<id>/<field>. Encode each
-// component reversibly into a keychain-safe name and keep Core keys in memory.
+// component into a stable keychain-safe name and keep Core keys in memory.
 
 import { secretKey as coreSecretKey } from "../../core/process.js";
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 const KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 
-export function encodeStorageComponent(value) {
+function encodeStorageComponent(value) {
   const bytes = encoder.encode(String(value ?? ""));
   let encoded = "";
   for (const byte of bytes) {
@@ -27,29 +26,6 @@ export function encodeStorageComponent(value) {
   return encoded;
 }
 
-export function decodeStorageComponent(value) {
-  const text = String(value ?? "");
-  const bytes = [];
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index];
-    if (char === "_") {
-      const hex = text.slice(index + 1, index + 3);
-      if (!/^[0-9a-fA-F]{2}$/.test(hex)) {
-        throw new Error("Invalid encoded secret component");
-      }
-      bytes.push(parseInt(hex, 16));
-      index += 2;
-    } else {
-      const code = text.charCodeAt(index);
-      if (code > 0x7f) {
-        throw new Error("Invalid unescaped character in secret component");
-      }
-      bytes.push(code);
-    }
-  }
-  return decoder.decode(new Uint8Array(bytes));
-}
-
 export function secretStorageKey(providerId, fieldKey) {
   const provider = encodeStorageComponent(providerId);
   const field = encodeStorageComponent(fieldKey);
@@ -61,17 +37,6 @@ export function secretStorageKey(providerId, fieldKey) {
     throw new Error("Encoded secret storage key is invalid");
   }
   return key;
-}
-
-export function parseSecretStorageKey(key) {
-  const match = /^providers\.([^.]+)\.([^.]+)$/.exec(String(key ?? ""));
-  if (!match) {
-    throw new Error("Not a Toas secret storage key");
-  }
-  return {
-    providerId: decodeStorageComponent(match[1]),
-    fieldKey: decodeStorageComponent(match[2]),
-  };
 }
 
 export function secretFieldsFor(providerRegistry) {

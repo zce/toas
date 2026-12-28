@@ -158,21 +158,20 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       saveTimerId = 0
     }
   }
+  const writePendingConfig = () => {
+    if (!saveDirty) return
+    saveDirty = false
+    writeProcessingConfig(settings, config)
+  }
   const flushPendingConfig = ({ clearMeta = true } = {}) => {
     cancelSaveTimer()
     if (clearMeta) metaDirty = false
-    if (saveDirty) {
-      saveDirty = false
-      writeProcessingConfig(settings, config)
-    }
+    writePendingConfig()
   }
   const flushPendingEdits = () => {
     const hadMeta = metaDirty
     cancelSaveTimer()
-    if (saveDirty) {
-      saveDirty = false
-      writeProcessingConfig(settings, config)
-    }
+    writePendingConfig()
     if (hadMeta) {
       metaDirty = false
       refreshMeta()
@@ -184,9 +183,9 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
     metaDirty = false
     writeProcessingConfig(settings, config)
   }
-  const scheduleSaveConfig = (needsMeta = false) => {
-    saveDirty = true
-    if (needsMeta) metaDirty = true
+  const scheduleSave = ({ save = false, meta = false } = {}) => {
+    if (save) saveDirty = true
+    if (meta) metaDirty = true
     cancelSaveTimer()
     saveTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
       saveTimerId = 0
@@ -194,15 +193,8 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       return GLib.SOURCE_REMOVE
     })
   }
-  const scheduleMetaRefresh = () => {
-    metaDirty = true
-    cancelSaveTimer()
-    saveTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
-      saveTimerId = 0
-      flushPendingEdits()
-      return GLib.SOURCE_REMOVE
-    })
-  }
+  const scheduleSaveConfig = (needsMeta = false) => scheduleSave({ save: true, meta: needsMeta })
+  const scheduleMetaRefresh = () => scheduleSave({ meta: true })
   // On unmap, persist pending config but preserve metaDirty so switching back
   // to Processing refreshes the banner/subtitles on map; on destroy/close,
   // persist config only without touching tearing-down widgets.
@@ -332,32 +324,14 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
           writeProviderSecret(settings, providerId, secretField.key, text)
           onEdited()
         }
-      }).row)
+      }))
     }
 
     const selectionFields = provider?.manifest?.selectionFields || []
     const modelField = selectionFields.find(field => field.key === 'model')
-    if (modelField) {
-      const defaultModel = String(provider.manifest.defaults?.audio?.[modelField.key] ?? '')
-      transcriptionDetailRows.push(buildEntryRow({
-        title: modelField.label,
-        text: String(entry[modelField.key] ?? defaultModel),
-        placeholder: defaultModel,
-        onChanged: text => {
-          entry[modelField.key] = text
-          scheduleSaveConfig(true)
-          connection.reset()
-        }
-      }))
-    }
-
-    transcriptionDetailRows.push(connection.row)
-
-    const advancedRows = []
-    for (const field of selectionFields) {
-      if (field.key === 'model') continue
+    const selectionEntryRow = field => {
       const defaultValue = String(provider.manifest.defaults?.audio?.[field.key] ?? '')
-      advancedRows.push(buildEntryRow({
+      return buildEntryRow({
         title: field.label,
         text: String(entry[field.key] ?? defaultValue),
         placeholder: defaultValue,
@@ -366,7 +340,15 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
           scheduleSaveConfig(true)
           connection.reset()
         }
-      }))
+      })
+    }
+    if (modelField) transcriptionDetailRows.push(selectionEntryRow(modelField))
+
+    transcriptionDetailRows.push(connection.row)
+
+    const advancedRows = []
+    for (const field of selectionFields) {
+      if (field.key !== 'model') advancedRows.push(selectionEntryRow(field))
     }
 
     const endpointField = provider?.manifest?.fields?.find(field => field.key === 'endpoint' && field.type === 'url')
@@ -462,7 +444,7 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
         scheduleSaveConfig(true)
         refineConnection.reset()
       }
-    }).row,
+    }),
     buildEnvAwareEntryRow({
       title: refineSecretField?.label ?? 'API key',
       text: readProviderSecret(settings, refineProviderId, refineSecretField?.key ?? 'key'),
@@ -474,7 +456,7 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
         refineConnection.reset()
         scheduleMetaRefresh()
       }
-    }).row,
+    }),
     buildEntryRow({
       title: 'Model',
       text: config.refine.model,

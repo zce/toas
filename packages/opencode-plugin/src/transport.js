@@ -1,3 +1,7 @@
+import { processingError as transportError } from "../../core/error.js";
+
+const encoder = new TextEncoder();
+
 // Adapts OpenCode's Http.FetchAsync service to Core's portable transport
 // contract, including network/timeout/cancelled error categories.
 
@@ -9,12 +13,6 @@ export function timeoutSecondsFromMs(timeoutMs, fallbackMs = DEFAULT_TIMEOUT_MS)
   const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : fallbackMs;
   const seconds = ms / 1000;
   return Math.min(MAX_TIMEOUT_SECONDS, Math.max(MIN_TIMEOUT_SECONDS, seconds));
-}
-
-export function transportError(category, message) {
-  const error = new Error(message);
-  error.category = category;
-  return error;
 }
 
 export function createPluginTransport({
@@ -160,7 +158,7 @@ function normalizeRequestBody(body) {
     return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
   }
   if (typeof body === "string") {
-    return new TextEncoder().encode(body);
+    return encoder.encode(body);
   }
   throw new TypeError("Request body must be bytes");
 }
@@ -184,7 +182,7 @@ function responseBodyBytes(response) {
     return new Uint8Array(response.bytes);
   }
   if (typeof response.text === "string" && response.text.length > 0) {
-    return new TextEncoder().encode(response.text);
+    return encoder.encode(response.text);
   }
   return new Uint8Array(0);
 }
