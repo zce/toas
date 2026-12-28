@@ -563,4 +563,38 @@ test('cancel during in-flight async WAV persist cancels write and removes file a
   orchestrator.destroy()
 })
 
+test('destroy during in-flight async persist that subsequently fails still unlinks original path', async () => {
+  let rejectPersist
+  let cancelled = false
+  const persistPromise = new Promise((_resolve, reject) => { rejectPersist = reject })
+  persistPromise.catch(() => {})
+  const recording = {
+    id: 'rec-destroy-persist-fail',
+    path: '/tmp/rec-destroy-persist-fail.wav',
+    durationMs: 2000,
+    mimeType: 'audio/wav',
+    bytes: new Uint8Array([1, 2, 3]),
+    persistPromise,
+    persistCancellable: { cancel: () => { cancelled = true } }
+  }
+  const { orchestrator, core, history } = makeOrchestrator({
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
+    core: new FakeCore({ delayMs: 50 })
+  })
+
+  orchestrator.begin()
+  const pending = orchestrator.end()
+  await waitFor(() => core.receivedSignals.length > 0)
+  orchestrator.destroy()
+  // Simulate concurrent path clearing before persistPromise settles with error.
+  recording.path = null
+  rejectPersist(new Error('I/O cancelled'))
+  await pending.catch(() => {})
+  await Promise.resolve()
+  await Promise.resolve()
+
+  expectEqual(cancelled, true)
+  expectEqual(history.discarded.some(item => item.path === '/tmp/rec-destroy-persist-fail.wav'), true)
+})
+
 await run()

@@ -40,9 +40,9 @@ function braidCreateState() {
     segInv: [new Float32Array(capacity), new Float32Array(capacity)],
     bandMin: [new Float32Array(colCap), new Float32Array(colCap)],
     bandMax: [new Float32Array(colCap), new Float32Array(colCap)],
-    colBest0: new Float32Array(11),
+    colBest0: new Float64Array(11),
     colNear0: new Int32Array(11),
-    colBest1: new Float32Array(11),
+    colBest1: new Float64Array(11),
     colNear1: new Int32Array(11)
   }
 }
@@ -206,9 +206,10 @@ function braidColumnDistances(col, rowStart, rowEnd, maxBand, dx, ys, segDy, seg
     colNear[row] = col * 3
   }
 
-  // Visit column bands outward with left-before-right tie order (col-1, col,
-  // col-2, col+1, col-3, col+2) so colBest tightens immediately while shared
-  // vertex distance ties break identically to the baseline left-to-right scan.
+  // Visit column bands outward so colBest tightens immediately while distant
+  // bands prune entire row ranges with exact AABB bounds. Exact `<=` bound
+  // check plus explicit `s < colNear[row]` tie-breaking matches the baseline
+  // ascending-index segment scan across all shared vertices.
   for (let step = 0; step < 6; step++) {
     let c
     let hd2
@@ -226,7 +227,7 @@ function braidColumnDistances(col, rowStart, rowEnd, maxBand, dx, ys, segDy, seg
     let rHi = rowStart
     for (let row = rowStart; row < rowEnd; row++) {
       const vd = row < lo ? lo - row : row > hi ? row - hi : 0
-      if (hd2 + vd * vd < colBest[row]) {
+      if (hd2 + vd * vd <= colBest[row]) {
         if (row < rLo) rLo = row
         rHi = row + 1
       }
@@ -234,8 +235,8 @@ function braidColumnDistances(col, rowStart, rowEnd, maxBand, dx, ys, segDy, seg
     if (rLo >= rHi) continue
 
     const sBase = c * 3
-    let px = col - sBase * dx
-    for (let s = sBase; s < sBase + 3; s++, px -= dx) {
+    for (let s = sBase; s < sBase + 3; s++) {
+      const px = col - s * dx
       const ay = ys[s]
       const dy = segDy[s]
       const inv = segInv[s]
@@ -248,7 +249,8 @@ function braidColumnDistances(col, rowStart, rowEnd, maxBand, dx, ys, segDy, seg
         const ex = px - t * dx
         const ey = py - t * dy
         const d2 = ex * ex + ey * ey
-        if (d2 < colBest[row]) {
+        const best = colBest[row]
+        if (d2 < best || (d2 === best && s < colNear[row])) {
           colBest[row] = d2
           colNear[row] = s
         }

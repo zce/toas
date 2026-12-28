@@ -158,9 +158,9 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       saveTimerId = 0
     }
   }
-  const flushPendingConfig = () => {
+  const flushPendingConfig = ({ clearMeta = true } = {}) => {
     cancelSaveTimer()
-    metaDirty = false
+    if (clearMeta) metaDirty = false
     if (saveDirty) {
       saveDirty = false
       writeProcessingConfig(settings, config)
@@ -203,9 +203,14 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       return GLib.SOURCE_REMOVE
     })
   }
-  // On unmap/destroy only persist pending config — never mutate widgets during teardown.
-  page.connect('unmap', flushPendingConfig)
-  page.connect('destroy', flushPendingConfig)
+  // On unmap, persist pending config but preserve metaDirty so switching back
+  // to Processing refreshes the banner/subtitles on map; on destroy/close,
+  // persist config only without touching tearing-down widgets.
+  page.connect('unmap', () => flushPendingConfig({ clearMeta: false }))
+  page.connect('map', () => {
+    if (metaDirty) refreshMeta()
+  })
+  page.connect('destroy', () => flushPendingConfig({ clearMeta: true }))
 
   let lastState = null
 

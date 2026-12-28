@@ -41,30 +41,62 @@ export function readHistoryFile(path = historyFilePath()) {
 
 // Read-only helper for Preferences (e.g., building an AI optimization prompt)
 // without instantiating HistoryStore or touching retention state.
-// Scans backwards from EOF so only the newest `limit` valid JSONL lines are parsed.
+// Reads from the tail of the file in growing windows so large history files
+// never require reading or decoding the whole file just to fetch recent items.
 export function readRecentHistory(limit = DEFAULT_PAGE_SIZE, path = historyFilePath()) {
-  if (limit <= 0 || !GLib.file_test(path, GLib.FileTest.EXISTS)) return []
-  const [, bytes] = GLib.file_get_contents(path)
-  if (!bytes || bytes.length === 0) return []
-  const text = decoder.decode(bytes)
-  const result = []
-  let end = text.length
-
-  while (end > 0 && result.length < limit) {
-    while (end > 0 && text.charCodeAt(end - 1) === 10) end--
-    if (end <= 0) break
-    const nl = text.lastIndexOf('\n', end - 1)
-    const start = nl < 0 ? 0 : nl + 1
-    if (end > start) {
-      try {
-        result.push(JSON.parse(text.slice(start, end)))
-      } catch {
-        // Skip malformed lines cleanly.
-      }
-    }
-    end = nl
+  if (limit <= 0) return []
+  const file = Gio.File.new_for_path(path)
+  let fileSize
+  try {
+    fileSize = file.query_info(Gio.FILE_ATTRIBUTE_STANDARD_SIZE, Gio.FileQueryInfoFlags.NONE, null).get_size()
+  } catch {
+    return []
   }
-  return result
+  if (fileSize <= 0) return []
+
+  // Start with a compact tail window (4 KB for limit=1, 64 KB otherwise) and
+  // double only if needed to collect `limit` valid lines.
+  let windowSize = limit === 1 ? 4096 : 65536
+  while (true) {
+    const startOffset = Math.max(0, fileSize - windowSize)
+    const readLen = fileSize - startOffset
+    const stream = file.read(null)
+    let bytes
+    try {
+      if (startOffset > 0) stream.seek(startOffset, GLib.SeekType.SET, null)
+      bytes = stream.read_bytes(readLen, null).get_data()
+    } finally {
+      stream.close(null)
+    }
+
+    let text = decoder.decode(bytes)
+    if (startOffset > 0) {
+      // Drop the possibly truncated leading line; ASCII 0x0A never appears
+      // inside a multi-byte UTF-8 sequence, so the remainder is UTF-8 aligned.
+      const firstNl = text.indexOf('\n')
+      text = firstNl >= 0 ? text.slice(firstNl + 1) : ''
+    }
+
+    const result = []
+    let end = text.length
+    while (end > 0 && result.length < limit) {
+      while (end > 0 && text.charCodeAt(end - 1) === 10) end--
+      if (end <= 0) break
+      const nl = text.lastIndexOf('\n', end - 1)
+      const start = nl < 0 ? 0 : nl + 1
+      if (end > start) {
+        try {
+          result.push(JSON.parse(text.slice(start, end)))
+        } catch {
+          // Skip malformed lines cleanly.
+        }
+      }
+      end = nl
+    }
+
+    if (result.length >= limit || startOffset === 0) return result
+    windowSize *= 2
+  }
 }
 
 export class HistoryStore {

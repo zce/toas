@@ -400,6 +400,7 @@ export class ToasOrchestrator {
   _discardOwnedRecording(recording) {
     if (!recording) return
     recording.bytes = null
+    const path = recording.path
     const pending = recording.persistPromise
     const cancellable = recording.persistCancellable
     recording.persistPromise = null
@@ -409,12 +410,13 @@ export class ToasOrchestrator {
     }
     const history = this._history
     if (pending) {
-      // Wait for an in-flight async write to settle before unlinking so a race
-      // between cancel and replace_contents_async can never leave an orphan file.
-      pending.then(
-        () => history?.discardRecording(recording),
-        () => history?.discardRecording(recording)
-      )
+      // Snapshot the original path before settling so concurrent _awaitPersist()
+      // failure clearing recording.path cannot prevent orphan cleanup on destroy().
+      const cleanup = () => {
+        if (!history) return
+        history.discardRecording(recording.path ? recording : path ? { ...recording, path } : recording)
+      }
+      pending.then(cleanup, cleanup)
       return
     }
     history?.discardRecording(recording)

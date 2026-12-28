@@ -245,11 +245,14 @@ export class HudOverlayView {
   }
 
   // Runtime fallback if St.ImageContent texture upload fails after construction:
-  // swaps in a Cairo St.DrawingArea once so the HUD never stalls or spams logs.
+  // swaps in a Cairo St.DrawingArea sized to the active state's target width so
+  // in-progress width transitions never freeze halfway and logs never spam.
   _fallbackToCairo(error) {
     console.warn(`[toas] Switching to Cairo HUD canvas after texture upload failed: ${error.message}`)
     const oldCanvas = this._canvas
-    const width = oldCanvas ? Math.max(1, Math.round(oldCanvas.width)) : HUD_RECORD_WIDTH
+    const targetWidth = this._hiding
+      ? HUD_EXIT_WIDTH
+      : this._mode === 'recording' ? HUD_RECORD_WIDTH : HUD_PROCESS_WIDTH
     const visible = oldCanvas ? oldCanvas.visible : this._isHudMode()
 
     this._useImageContent = false
@@ -257,16 +260,18 @@ export class HudOverlayView {
     this._coglContext = null
     this._rasterizer?.clear()
 
-    const cairoCanvas = this._createCairoCanvas(width)
+    const cairoCanvas = this._createCairoCanvas(targetWidth)
     cairoCanvas.visible = visible
     this._canvas = cairoCanvas
     if (this._contentBox) {
       this._contentBox.insert_child_at_index(cairoCanvas, 0)
       if (oldCanvas) {
+        oldCanvas.remove_all_transitions()
         this._contentBox.remove_child(oldCanvas)
         oldCanvas.destroy()
       }
     }
+    this._reposition()
     cairoCanvas.queue_repaint()
   }
 

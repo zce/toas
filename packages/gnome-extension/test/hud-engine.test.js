@@ -870,4 +870,71 @@ test('HudRenderer.setTheme resolves ids, resets theme state, and falls back to B
   expectEqual(powerSum(r._grid(RECORD_WIDTH)), 0)
 })
 
+test('Braid column-band search matches ascending left-to-right reference scan including shared-vertex ties', () => {
+  for (const [stage, pattern, width] of [
+    ['recording', 'flow', RECORD_WIDTH],
+    ['busy', 'flow', PROCESS_WIDTH],
+    ['busy', 'pulse', PROCESS_WIDTH],
+    ['busy', 'sweep', PROCESS_WIDTH]
+  ]) {
+    const s = signal()
+    if (stage === 'busy') {
+      s.setProcessingPattern(pattern)
+      advanceFor(s, .6, 'busy')
+    }
+    const r = new HudRenderer('braid')
+    r.paint(ctx(), width, HUD_DESIGN_HEIGHT, s)
+    const grid = r._grid(width)
+    const state = r._themeState
+    const sub = 3
+    const dx = 1 / sub
+    const lastSample = (grid.cols - 1) * sub
+
+    // Recompute exact ascending-s reference power for one zero-history frame and compare.
+    let maxDiff = 0
+    for (let col = 0; col < grid.cols; col++) {
+      const s0 = Math.max(0, col - 3) * sub
+      const s1 = Math.min((col + 3) * sub, lastSample)
+      for (let row = 0; row < 11; row++) {
+        const n = col * 11 + row
+        if (grid.edge[n] <= .015) continue
+        let lit0 = 0
+        let lit1 = 0
+        for (let k = 0; k < 2; k++) {
+          const ys = state.ys[k]
+          const sb = state.sampleBright[k]
+          const segDy = state.segDy[k]
+          const segInv = state.segInv[k]
+          let best = Infinity
+          let nearest = col * sub
+          for (let i = s0; i < s1; i++) {
+            const px = col - i * dx
+            const py = row - ys[i]
+            const dy = segDy[i]
+            let t = (px * dx + py * dy) * segInv[i]
+            if (t < 0) t = 0
+            else if (t > 1) t = 1
+            const ex = px - t * dx
+            const ey = py - t * dy
+            const d2 = ex * ex + ey * ey
+            if (d2 < best) {
+              best = d2
+              nearest = i
+            }
+          }
+          const onBeam = Math.exp(-best / .25)
+          const instant = Math.min(1.2, onBeam + .5 * Math.exp(-Math.sqrt(best) / .8)) * sb[nearest]
+          const core = onBeam * sb[nearest]
+          const light = Math.max(instant, core)
+          if (k === 0) lit0 = light
+          else lit1 = light
+        }
+        const refPower = Math.max(0, Math.min(1, 1 - (1 - Math.min(1, lit0)) * (1 - Math.min(1, lit1))))
+        maxDiff = Math.max(maxDiff, Math.abs(grid.power[n] - refPower))
+      }
+    }
+    expectTruthy(maxDiff < 5e-4, `Braid ${stage}/${pattern} max power diff ${maxDiff.toExponential(2)} >= 5e-4`)
+  }
+})
+
 await run()
