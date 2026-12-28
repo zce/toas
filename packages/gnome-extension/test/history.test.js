@@ -223,11 +223,12 @@ test('deferred startup maintenance avoids eager I/O, executes on first access, a
   setup.destroy()
 
   const deferred = new HistoryStore(settings, { deferStartupMaintenance: true })
-  // Construction must not yet touch recordings/ or read history.jsonl.
+  // Construction and read-only hasAnyEntry() must not trigger startup maintenance or orphan removal.
+  expectEqual(deferred.hasAnyEntry(), true)
   expectEqual(GLib.file_test(orphanWav, GLib.FileTest.EXISTS), true)
   const v0 = deferred.version
 
-  // First access runs maintenance synchronously (removes orphan and loads entries).
+  // First full access runs maintenance synchronously (removes orphan and loads entries).
   expectEqual(deferred.list().map(item => item.id), ['h1'])
   expectEqual(GLib.file_test(orphanWav, GLib.FileTest.EXISTS), false)
   expectEqual(GLib.file_test(keptWav, GLib.FileTest.EXISTS), true)
@@ -239,6 +240,7 @@ test('deferred startup maintenance avoids eager I/O, executes on first access, a
   expectTruthy(deferred.version > v1)
 
   deferred.clear()
+  expectEqual(deferred.hasAnyEntry(), false)
   deferred.destroy()
 })
 

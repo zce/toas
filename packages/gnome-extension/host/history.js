@@ -108,6 +108,14 @@ export class HistoryStore {
     this._ensureStartupMaintenance()
   }
 
+  // Lightweight read-only existence check for first-run onboarding migration:
+  // avoids triggering startup directory creation, full JSONL parsing, pruning,
+  // or recordings/ orphan scans during extension enable().
+  hasAnyEntry() {
+    if (this._entries) return this._entries.length > 0
+    return readRecentHistory(1, this._historyPath).length > 0
+  }
+
   _ensureDir() {
     if (this._dirEnsured) return
     GLib.mkdir_with_parents(this.recordingsDirectory, 0o700)

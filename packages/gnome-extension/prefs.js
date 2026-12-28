@@ -20,7 +20,7 @@ export default class ToasPreferences extends ExtensionPreferences {
     })
 
     window.connect('close-request', () => {
-      processingPage._flushPendingEdits?.()
+      processingPage._flushPendingConfig?.()
       Gtk.StyleContext.remove_provider_for_display(Gdk.Display.get_default(), cssProvider)
       return false
     })

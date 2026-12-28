@@ -197,7 +197,9 @@ export class ToasOrchestrator {
     try {
       await pending
     } catch (error) {
+      const failedPath = run.recording?.path
       if (run.recording) run.recording.path = null
+      if (failedPath) this._history?.discardRecording({ path: failedPath })
       console.warn(`[toas] Could not save recording file: ${error.message}`)
     } finally {
       if (run.recording) {

@@ -206,17 +206,18 @@ function braidColumnDistances(col, rowStart, rowEnd, maxBand, dx, ys, segDy, seg
     colNear[row] = col * 3
   }
 
-  // Visit column bands outward (col, col-1, col+1, col-2, col+2, col-3) so colBest
-  // tightens immediately and distant bands prune entire row ranges with exact AABB bounds.
+  // Visit column bands outward with left-before-right tie order (col-1, col,
+  // col-2, col+1, col-3, col+2) so colBest tightens immediately while shared
+  // vertex distance ties break identically to the baseline left-to-right scan.
   for (let step = 0; step < 6; step++) {
     let c
     let hd2
-    if (step === 0) { c = col; hd2 = 0 }
-    else if (step === 1) { c = col - 1; hd2 = 0 }
-    else if (step === 2) { c = col + 1; hd2 = 1 }
-    else if (step === 3) { c = col - 2; hd2 = 1 }
-    else if (step === 4) { c = col + 2; hd2 = 4 }
-    else { c = col - 3; hd2 = 4 }
+    if (step === 0) { c = col - 1; hd2 = 0 }
+    else if (step === 1) { c = col; hd2 = 0 }
+    else if (step === 2) { c = col - 2; hd2 = 1 }
+    else if (step === 3) { c = col + 1; hd2 = 1 }
+    else if (step === 4) { c = col - 3; hd2 = 4 }
+    else { c = col + 2; hd2 = 4 }
     if (c < 0 || c > maxBand) continue
 
     const lo = bandMin[c]

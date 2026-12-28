@@ -63,6 +63,7 @@ export class HudOverlayView {
 
     this._overlay = null
     this._glow = null
+    this._contentBox = null
     this._canvas = null
     this._error = null
     this._imageContent = null
@@ -89,9 +90,10 @@ export class HudOverlayView {
     this._animationsEnabled = Boolean(this._stSettings.enable_animations)
     this._animChangedId = this._stSettings.connect('notify::enable-animations', () => {
       this._animationsEnabled = Boolean(this._stSettings.enable_animations)
-      if (this._timer) {
-        this._stopAnimation()
-        if (this._overlay?.visible && this._isHudMode()) this._startAnimation()
+      this._stopAnimation()
+      if (this._overlay?.visible && this._isHudMode()) {
+        this._startAnimation()
+        this._requestPaint()
       }
     })
 
@@ -114,15 +116,15 @@ export class HudOverlayView {
     this._error.get_clutter_text().set_ellipsize(Pango.EllipsizeMode.END)
     this._error.get_clutter_text().set_single_line_mode(true)
 
-    const content = new St.BoxLayout()
-    content.add_child(this._canvas)
-    content.add_child(this._error)
+    this._contentBox = new St.BoxLayout()
+    this._contentBox.add_child(this._canvas)
+    this._contentBox.add_child(this._error)
 
     this._overlay = new St.Button({
       name: 'toas-hud-overlay',
       style_class: 'toas-hud-overlay',
       height: HUD_HEIGHT,
-      child: content,
+      child: this._contentBox,
       visible: false,
       reactive: true,
       track_hover: true,
@@ -152,10 +154,14 @@ export class HudOverlayView {
       if (!this._hiding && this._isHudMode()) {
         const [x, y] = event.get_coords()
         const actorX = this._overlay.get_transformed_position()[0]
-        this._pointer = Math.max(0, Math.min(1, (x - actorX) / Math.max(1, this._overlay.width)))
+        const nextPointer = Math.max(0, Math.min(1, (x - actorX) / Math.max(1, this._overlay.width)))
+        const pointerChanged = Math.abs(nextPointer - this._pointer) > 1e-4
+        this._pointer = nextPointer
         const wasHovering = this._hoverIntent.active
         this._hoverIntent.move(x, y)
-        if (this._hoverIntent.active !== wasHovering) this._syncInteraction()
+        if (this._hoverIntent.active !== wasHovering || (!this._animationsEnabled && this._hoverIntent.active && pointerChanged)) {
+          this._syncInteraction()
+        }
       }
       return Clutter.EVENT_PROPAGATE
     })
@@ -224,14 +230,44 @@ export class HudOverlayView {
     this._useImageContent = false
     this._coglContext = null
     this._imageContent = null
+    return this._createCairoCanvas(HUD_RECORD_WIDTH)
+  }
+
+  _createCairoCanvas(width) {
     const area = new St.DrawingArea({
       name: 'toas-hud-canvas',
-      width: HUD_RECORD_WIDTH,
+      width,
       height: HUD_HEIGHT,
       y_align: Clutter.ActorAlign.CENTER
     })
     area.connect('repaint', canvas => this._repaintCairo(canvas))
     return area
+  }
+
+  // Runtime fallback if St.ImageContent texture upload fails after construction:
+  // swaps in a Cairo St.DrawingArea once so the HUD never stalls or spams logs.
+  _fallbackToCairo(error) {
+    console.warn(`[toas] Switching to Cairo HUD canvas after texture upload failed: ${error.message}`)
+    const oldCanvas = this._canvas
+    const width = oldCanvas ? Math.max(1, Math.round(oldCanvas.width)) : HUD_RECORD_WIDTH
+    const visible = oldCanvas ? oldCanvas.visible : this._isHudMode()
+
+    this._useImageContent = false
+    this._imageContent = null
+    this._coglContext = null
+    this._rasterizer?.clear()
+
+    const cairoCanvas = this._createCairoCanvas(width)
+    cairoCanvas.visible = visible
+    this._canvas = cairoCanvas
+    if (this._contentBox) {
+      this._contentBox.insert_child_at_index(cairoCanvas, 0)
+      if (oldCanvas) {
+        this._contentBox.remove_child(oldCanvas)
+        oldCanvas.destroy()
+      }
+    }
+    cairoCanvas.queue_repaint()
   }
 
   _resourceScale() {
@@ -312,7 +348,7 @@ export class HudOverlayView {
         frame.rowStride
       )
     } catch (error) {
-      console.warn(`[toas] HUD texture upload failed: ${error.message}`)
+      this._fallbackToCairo(error)
     }
   }
 
@@ -682,7 +718,7 @@ export class HudOverlayView {
         actor.destroy()
       }
     }
-    this._overlay = this._glow = this._canvas = this._error = null
+    this._overlay = this._glow = this._contentBox = this._canvas = this._error = null
     this._imageContent = this._coglContext = null
     this._signal = this._renderer = this._rasterizer = this._onCancelRequested = this._themeClass = this._monitor = null
     this._hoverIntent?.reset()

@@ -204,6 +204,10 @@ export class AudioRecorder {
       if (this._persistToDisk && path) {
         persistCancellable = new Gio.Cancellable()
         persistPromise = persistWavAsync(path, wavBytes, persistCancellable)
+        // Mark handled so an early disk error never logs an unhandled rejection
+        // while network processing runs in parallel; callers awaiting
+        // persistPromise still observe the real rejection.
+        persistPromise.catch(() => {})
       }
     }
 
@@ -323,6 +327,7 @@ function assembleWav(chunks, totalBytes, sampleRate) {
     const chunk = chunks[i]
     wav.set(chunk, offset)
     offset += chunk.length
+    chunks[i] = null
   }
   return wav
 }

@@ -6,12 +6,13 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 
 const MODIFIER_MASK = Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.SUPER_MASK
 
-// Fallback poll interval while modifiers are held; stage captured-event detects
-// normal modifier releases in < 1 ms so the fallback only guards edge cases.
-const FALLBACK_POLL_INTERVAL_MS = 80
+// Keep the 40 ms fallback poll so worst-case Wayland client release latency
+// never regresses, while stage captured-event detects Shell-delivered releases
+// in < 1 ms.
+const POLL_INTERVAL_MS = 40
 
 // Push-to-talk keybinding. With modifiers held, recording runs until the
-// held modifiers are released (event-driven with low-frequency fallback poll);
+// held modifiers are released (stage event fast path + 40 ms fallback poll);
 // without modifiers it degrades to a start/stop toggle.
 export class PushToTalkBinding {
   constructor({ settings, canStart, onToggle, onBegin, onEnd }) {
@@ -74,7 +75,7 @@ export class PushToTalkBinding {
       return Clutter.EVENT_PROPAGATE
     })
 
-    this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FALLBACK_POLL_INTERVAL_MS, () => {
+    this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_INTERVAL_MS, () => {
       return releaseIfDone() ? GLib.SOURCE_REMOVE : GLib.SOURCE_CONTINUE
     })
   }

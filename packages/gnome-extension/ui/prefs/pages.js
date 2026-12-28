@@ -148,20 +148,27 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   page.banner = banner
 
   const config = readProcessingConfig(settings, providers)
-  const saveConfigNow = () => {
+  let saveTimerId = 0
+  let saveDirty = false
+  let metaDirty = false
+
+  const cancelSaveTimer = () => {
     if (saveTimerId) {
       GLib.source_remove(saveTimerId)
       saveTimerId = 0
     }
-    saveDirty = false
-    writeProcessingConfig(settings, config)
+  }
+  const flushPendingConfig = () => {
+    cancelSaveTimer()
+    metaDirty = false
+    if (saveDirty) {
+      saveDirty = false
+      writeProcessingConfig(settings, config)
+    }
   }
   const flushPendingEdits = () => {
     const hadMeta = metaDirty
-    if (saveTimerId) {
-      GLib.source_remove(saveTimerId)
-      saveTimerId = 0
-    }
+    cancelSaveTimer()
     if (saveDirty) {
       saveDirty = false
       writeProcessingConfig(settings, config)
@@ -171,13 +178,16 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       refreshMeta()
     }
   }
-  let saveTimerId = 0
-  let saveDirty = false
-  let metaDirty = false
+  const saveConfig = () => {
+    cancelSaveTimer()
+    saveDirty = false
+    metaDirty = false
+    writeProcessingConfig(settings, config)
+  }
   const scheduleSaveConfig = (needsMeta = false) => {
     saveDirty = true
     if (needsMeta) metaDirty = true
-    if (saveTimerId) GLib.source_remove(saveTimerId)
+    cancelSaveTimer()
     saveTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
       saveTimerId = 0
       flushPendingEdits()
@@ -186,16 +196,16 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   }
   const scheduleMetaRefresh = () => {
     metaDirty = true
-    if (saveTimerId) GLib.source_remove(saveTimerId)
+    cancelSaveTimer()
     saveTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
       saveTimerId = 0
       flushPendingEdits()
       return GLib.SOURCE_REMOVE
     })
   }
-  const saveConfig = saveConfigNow
-  page.connect('unmap', flushPendingEdits)
-  page.connect('destroy', flushPendingEdits)
+  // On unmap/destroy only persist pending config — never mutate widgets during teardown.
+  page.connect('unmap', flushPendingConfig)
+  page.connect('destroy', flushPendingConfig)
 
   let lastState = null
 
@@ -519,6 +529,7 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   optimizeGroup.add(optimizeRow)
 
   refreshMeta = () => {
+    metaDirty = false
     const coreConfig = toCoreConfig(config, providers, { resolveEnv: true })
     const secrets = snapshotProviderSecrets(settings, providers)
     const state = evaluateProcessingState({ config, coreConfig, secrets, providers })
@@ -547,7 +558,7 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   syncRefineVisibility()
   refreshMeta()
   page._primaryReady = Boolean(lastState?.primary?.issues?.length === 0)
-  page._flushPendingEdits = flushPendingEdits
+  page._flushPendingConfig = flushPendingConfig
 
   addAll(page, [transcriptionGroup, contextGroup, refineGroup, optimizeGroup])
   return page

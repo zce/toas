@@ -76,7 +76,7 @@ export default class ToasExtension extends Extension {
         settings: this._settings,
         notifier,
         onOpenPreferences: () => this._openPreferences(),
-        hasExistingHistory: () => this._history.list({ limit: 1 }).length > 0
+        hasExistingHistory: () => this._history.hasAnyEntry()
       })
       // Pass a lazy thunk so already-onboarded users never parse config/secrets on enable().
       this._onboarding.maybeShowOnboarding(() => this._coreRunner.primaryReady())
