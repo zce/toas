@@ -15,7 +15,7 @@ export class ToasIndicator extends PanelMenu.Button {
     GObject.registerClass(this)
   }
 
-  constructor({ onToggle, onClearHistory, onOpenPreferences, onListHistory, onCopyEntry, onRetryEntry, onCanRetryEntry }) {
+  constructor({ onToggle, onClearHistory, onOpenPreferences, onListHistory, onHistoryVersion = null, onCopyEntry, onRetryEntry, onCanRetryEntry }) {
     super(0.5, 'toas')
     this.name = 'toas-indicator'
     this.menu.actor.name = 'toas-menu'
@@ -25,11 +25,16 @@ export class ToasIndicator extends PanelMenu.Button {
     this._onClearHistory = onClearHistory
     this._onOpenPreferences = onOpenPreferences
     this._onListHistory = onListHistory
+    this._onHistoryVersion = onHistoryVersion
     this._onCopyEntry = onCopyEntry
     this._onRetryEntry = onRetryEntry
     this._onCanRetryEntry = onCanRetryEntry
     this._privateMode = false
-    this._recording = false
+    this._recording = null
+    this._clearSensitive = null
+    this._renderedVersion = null
+    this._renderedRows = []
+    this._hasErrorRows = false
 
     // Route mouse buttons explicitly so primary click stays a direct toggle.
     this._clickGesture?.set_enabled(false)
@@ -87,19 +92,32 @@ export class ToasIndicator extends PanelMenu.Button {
   addToPanel(uuid, placement = {}) {
     const resolved = resolvePanelPlacement(placement.position, placement.index)
     Main.panel.addToStatusArea(uuid, this, resolved.index, resolved.box)
-    this._applyPanelPlacement(resolved)
+    const targetBox = this._panelBoxFor(resolved.box)
+    if (!this.container || !targetBox) return
+    const children = targetBox.get_children()
+    const expectedIndex = resolved.index < 0
+      ? Math.max(0, children.length - 1)
+      : Math.min(resolved.index, Math.max(0, children.length - 1))
+    if (this.container.get_parent() !== targetBox || children.indexOf(this.container) !== expectedIndex) {
+      this._applyPanelPlacement(resolved)
+    }
   }
 
   setPanelPlacement(placement = {}) {
     this._applyPanelPlacement(resolvePanelPlacement(placement.position, placement.index))
   }
 
+  _panelBoxFor(box) {
+    if (box === 'left') return Main.panel._leftBox
+    if (box === 'center') return Main.panel._centerBox
+    return Main.panel._rightBox
+  }
+
   _applyPanelPlacement({ box, index }) {
     const container = this.container
     if (!container) return
     container.get_parent()?.remove_child(container)
-    const boxes = { left: Main.panel._leftBox, center: Main.panel._centerBox, right: Main.panel._rightBox }
-    ;(boxes[box] ?? boxes.right)?.insert_child_at_index(container, index)
+    this._panelBoxFor(box)?.insert_child_at_index(container, index)
   }
 
   vfunc_event(event) {
@@ -125,16 +143,25 @@ export class ToasIndicator extends PanelMenu.Button {
   }
 
   render(state) {
-    this._recording = state === 'recording'
-    this._icon.icon_name = this._recording ? 'media-record-symbolic' : 'audio-input-microphone-symbolic'
-    if (this._recording) this.add_style_class_name('toas-recording')
-    else this.remove_style_class_name('toas-recording')
-    this._syncAccessibleName()
-    this._clearHistoryItem.setSensitive(state === 'idle' || state === 'error')
+    const recording = state === 'recording'
+    if (this._recording !== recording) {
+      this._recording = recording
+      this._icon.icon_name = recording ? 'media-record-symbolic' : 'audio-input-microphone-symbolic'
+      if (recording) this.add_style_class_name('toas-recording')
+      else this.remove_style_class_name('toas-recording')
+      this._syncAccessibleName()
+    }
+    const sensitive = state === 'idle' || state === 'error'
+    if (this._clearSensitive !== sensitive) {
+      this._clearSensitive = sensitive
+      this._clearHistoryItem.setSensitive(sensitive)
+    }
   }
 
   setPrivateMode(enabled) {
-    this._privateMode = Boolean(enabled)
+    const next = Boolean(enabled)
+    if (this._privateMode === next) return
+    this._privateMode = next
     if (this._privateMode) this.add_style_class_name('toas-private')
     else this.remove_style_class_name('toas-private')
     this._syncAccessibleName()
@@ -148,7 +175,24 @@ export class ToasIndicator extends PanelMenu.Button {
   }
 
   _refreshHistory() {
+    const nowMs = Date.now()
+    const version = this._onHistoryVersion ? this._onHistoryVersion() : null
+
+    // Reuse existing row actors when history did not mutate and no error rows
+    // need live audio-file revalidation: only update relative-time labels.
+    if (version !== null && version === this._renderedVersion && !this._hasErrorRows) {
+      for (let i = 0; i < this._renderedRows.length; i++) {
+        const row = this._renderedRows[i]
+        row.metaLabel.text = `${formatRelativeTime(row.time, nowMs)} · ${row.durationText}`
+      }
+      return
+    }
+
     this._historySection.removeAll()
+    this._renderedRows = []
+    this._hasErrorRows = false
+    this._renderedVersion = version
+
     const entries = this._onListHistory?.() ?? []
     if (entries.length === 0) {
       const empty = new PopupMenu.PopupMenuItem('Nothing here yet. Say something.', { reactive: false })
@@ -165,22 +209,30 @@ export class ToasIndicator extends PanelMenu.Button {
       preview.get_clutter_text().set_ellipsize(Pango.EllipsizeMode.END)
       preview.get_clutter_text().set_single_line_mode(true)
       textColumn.add_child(preview)
-      textColumn.add_child(new St.Label({
-        text: `${formatRelativeTime(entry.time)} · ${formatDuration(entry.audio?.durationMs)}`,
+
+      const durationText = formatDuration(entry.audio?.durationMs)
+      const metaLabel = new St.Label({
+        text: `${formatRelativeTime(entry.time, nowMs)} · ${durationText}`,
         style_class: 'toas-history-meta'
-      }))
+      })
+      textColumn.add_child(metaLabel)
       item.add_child(textColumn)
 
-      if (entry.status === 'error' && this._onCanRetryEntry?.(entry)) {
-        item.add_child(historyActionButton('view-refresh-symbolic', 'Try again', () => this._onRetryEntry?.(entry)))
+      if (entry.status === 'error') {
+        this._hasErrorRows = true
+        if (this._onCanRetryEntry?.(entry)) {
+          item.add_child(historyActionButton('view-refresh-symbolic', 'Try again', () => this._onRetryEntry?.(entry)))
+        }
       }
       item.add_child(historyActionButton('edit-copy-symbolic', 'Copy text', () => this._onCopyEntry?.(entry)))
       this._historySection.addMenuItem(item)
+      this._renderedRows.push({ time: entry.time, durationText, metaLabel })
     }
   }
 
   destroy() {
-    this._onToggle = this._onClearHistory = this._onOpenPreferences = this._onListHistory = null
+    this._renderedRows = []
+    this._onToggle = this._onClearHistory = this._onOpenPreferences = this._onListHistory = this._onHistoryVersion = null
     this._onCopyEntry = this._onRetryEntry = this._onCanRetryEntry = null
     super.destroy()
   }

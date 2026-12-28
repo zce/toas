@@ -6,11 +6,13 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 
 const MODIFIER_MASK = Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.SUPER_MASK
 
-const POLL_INTERVAL_MS = 40
+// Fallback poll interval while modifiers are held; stage captured-event detects
+// normal modifier releases in < 1 ms so the fallback only guards edge cases.
+const FALLBACK_POLL_INTERVAL_MS = 80
 
 // Push-to-talk keybinding. With modifiers held, recording runs until the
-// held modifiers are released (polled); without modifiers it degrades to a
-// start/stop toggle.
+// held modifiers are released (event-driven with low-frequency fallback poll);
+// without modifiers it degrades to a start/stop toggle.
 export class PushToTalkBinding {
   constructor({ settings, canStart, onToggle, onBegin, onEnd }) {
     this._settings = settings
@@ -19,6 +21,7 @@ export class PushToTalkBinding {
     this._onBegin = onBegin
     this._onEnd = onEnd
     this._pollId = 0
+    this._capturedEventId = 0
     this._enabled = false
   }
 
@@ -34,7 +37,7 @@ export class PushToTalkBinding {
   }
 
   _activate() {
-    if (this._pollId) {
+    if (this._pollId || this._capturedEventId) {
       return
     }
 
@@ -55,24 +58,40 @@ export class PushToTalkBinding {
 
     this._onBegin?.()
 
-    this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_INTERVAL_MS, () => {
-      const modifiers = global.get_pointer()[2]
-
-      if ((modifiers & heldModifiers) !== 0) {
-        return GLib.SOURCE_CONTINUE
+    const releaseIfDone = () => {
+      if ((global.get_pointer()[2] & heldModifiers) !== 0) {
+        return false
       }
-
-      this._pollId = 0
+      this._stopReleaseWatch()
       this._onEnd?.()
-      return GLib.SOURCE_REMOVE
+      return true
+    }
+
+    this._capturedEventId = global.stage.connect('captured-event', (_actor, event) => {
+      if (event.type() === Clutter.EventType.KEY_RELEASE) {
+        releaseIfDone()
+      }
+      return Clutter.EVENT_PROPAGATE
+    })
+
+    this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FALLBACK_POLL_INTERVAL_MS, () => {
+      return releaseIfDone() ? GLib.SOURCE_REMOVE : GLib.SOURCE_CONTINUE
     })
   }
 
-  destroy() {
+  _stopReleaseWatch() {
+    if (this._capturedEventId) {
+      global.stage.disconnect(this._capturedEventId)
+      this._capturedEventId = 0
+    }
     if (this._pollId) {
       GLib.source_remove(this._pollId)
       this._pollId = 0
     }
+  }
+
+  destroy() {
+    this._stopReleaseWatch()
 
     if (this._enabled) {
       Main.wm.removeKeybinding('push-to-talk')

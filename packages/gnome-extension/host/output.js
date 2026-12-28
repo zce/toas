@@ -20,6 +20,8 @@ export class TextPaster {
     this._ibusFocused = false
     this._cancelled = false
     this._targetWindow = null
+    this._delayId = 0
+    this._delayResolve = null
 
     this._ibusManager.connectObject(
       'focus-in', () => { this._ibusFocused = true },
@@ -44,21 +46,22 @@ export class TextPaster {
 
   write(text) {
     this._cancelled = false
+    const terminal = isTerminalWindow(this._targetWindow)
     return deliverText({
       text,
       autoPaste: this._settings.get_boolean('auto-paste'),
       restoreClipboard: this._settings.get_boolean('restore-clipboard'),
       directInputAvailable: Boolean(Main.inputMethod?.currentFocus || (this._ibusFocused && this._ibusManager._panelService)),
-      terminal: isTerminalWindow(this._targetWindow),
+      terminal,
       targetMatches: () => Boolean(this._targetWindow) && global.display.focus_window === this._targetWindow,
       hasClipboard: () => Boolean(this._clipboard),
       isCancelled: () => this._cancelled,
       commitDirect: value => this._commitDirect(value),
       getClipboardText: () => this._getClipboardText(),
       setClipboardText: value => this._clipboard.set_text(St.ClipboardType.CLIPBOARD, value),
-      pasteShortcut: () => this._pasteShortcut(),
+      pasteShortcut: () => this._pasteShortcut(terminal),
       clearTarget: () => { this._targetWindow = null },
-      delay
+      delay: ms => this._delay(ms)
     })
   }
 
@@ -84,13 +87,14 @@ export class TextPaster {
 
   cancel() {
     this._cancelled = true
+    this._clearDelay()
   }
 
-  _pasteShortcut() {
+  _pasteShortcut(terminal) {
     this._keyboard ??= global.stage.context.get_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE)
     pressAndReleaseKeys(
       this._keyboard,
-      pasteKeysFor(isTerminalWindow(this._targetWindow)),
+      pasteKeysFor(terminal),
       () => GLib.get_monotonic_time(),
       Clutter.KeyState.PRESSED,
       Clutter.KeyState.RELEASED
@@ -103,20 +107,39 @@ export class TextPaster {
     })
   }
 
+  _delay(ms) {
+    this._clearDelay()
+    return new Promise(resolve => {
+      this._delayResolve = resolve
+      this._delayId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+        this._delayId = 0
+        this._delayResolve = null
+        resolve()
+        return GLib.SOURCE_REMOVE
+      })
+    })
+  }
+
+  _clearDelay() {
+    if (this._delayId) {
+      GLib.source_remove(this._delayId)
+      this._delayId = 0
+    }
+    if (this._delayResolve) {
+      const resolve = this._delayResolve
+      this._delayResolve = null
+      resolve()
+    }
+  }
+
   destroy() {
+    this._cancelled = true
+    this._clearDelay()
     this._ibusManager.disconnectObject(this)
     this._ibusManager = null
     this._keyboard?.run_dispose()
     this._keyboard = null
     this._clipboard = null
+    this._targetWindow = null
   }
-}
-
-function delay(ms) {
-  return new Promise(resolve => {
-    GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
-      resolve()
-      return GLib.SOURCE_REMOVE
-    })
-  })
 }

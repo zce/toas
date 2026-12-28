@@ -4,7 +4,6 @@ import Gtk from 'gi://Gtk'
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js'
 
 import { providers as providerRegistry } from './core/providers/registry.js'
-import { shouldOpenProcessingFirst } from './ui/prefs/model.js'
 import { buildGeneralPage, buildProcessingPage } from './ui/prefs/pages.js'
 
 export default class ToasPreferences extends ExtensionPreferences {
@@ -12,10 +11,6 @@ export default class ToasPreferences extends ExtensionPreferences {
     const settings = this.getSettings()
     const cssProvider = loadPrefsCss(this.path)
 
-    window.connect('close-request', () => {
-      Gtk.StyleContext.remove_provider_for_display(Gdk.Display.get_default(), cssProvider)
-      return false
-    })
     window.set_default_size(780, 800)
     window.search_enabled = false
 
@@ -24,10 +19,16 @@ export default class ToasPreferences extends ExtensionPreferences {
       onToast: title => window.add_toast(new Adw.Toast({ title }))
     })
 
+    window.connect('close-request', () => {
+      processingPage._flushPendingEdits?.()
+      Gtk.StyleContext.remove_provider_for_display(Gdk.Display.get_default(), cssProvider)
+      return false
+    })
+
     window.add(generalPage)
     window.add(processingPage)
 
-    if (shouldOpenProcessingFirst(settings, providerRegistry)) {
+    if (!processingPage._primaryReady) {
       window.set_visible_page(processingPage)
     }
   }

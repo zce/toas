@@ -7,35 +7,20 @@ export const KEY_LEFTSHIFT = 42
 export const KEY_V = 47
 export const KEY_INSERT = 110
 
-// Window classes of standalone terminals, matched as substrings against WM
-// identifiers. IDE-embedded terminals do not honor these hints.
-const TERMINAL_HINTS = [
-  'ptyxis',
-  'ghostty',
-  'gnome-terminal',
-  'gnome-terminal-server',
-  'kgx',
-  'console',
-  'konsole',
-  'alacritty',
-  'kitty',
-  'wezterm',
-  'foot',
-  'tilix'
-]
+// Window classes of standalone terminals, matched case-insensitively against
+// WM identifiers. IDE-embedded terminals do not honor these hints.
+const TERMINAL_PATTERN = /ptyxis|ghostty|gnome-terminal|kgx|console|konsole|alacritty|kitty|wezterm|foot|tilix/i
 
 export function isTerminalWindow(window) {
   if (!window) return false
-  const identifiers = [
-    window.get_wm_class?.(),
-    window.get_wm_class_instance?.(),
-    window.get_gtk_application_id?.(),
-    window.get_sandboxed_app_id?.()
-  ]
-    .filter(Boolean)
-    .map(value => value.toLowerCase())
-
-  return identifiers.some(identifier => TERMINAL_HINTS.some(hint => identifier.includes(hint)))
+  const wmClass = window.get_wm_class?.()
+  if (wmClass && TERMINAL_PATTERN.test(wmClass)) return true
+  const wmInstance = window.get_wm_class_instance?.()
+  if (wmInstance && TERMINAL_PATTERN.test(wmInstance)) return true
+  const appId = window.get_gtk_application_id?.()
+  if (appId && TERMINAL_PATTERN.test(appId)) return true
+  const sandboxId = window.get_sandboxed_app_id?.()
+  return Boolean(sandboxId && TERMINAL_PATTERN.test(sandboxId))
 }
 
 // Multiline terminal output stays on the paste path to preserve terminal paste semantics.
@@ -61,9 +46,9 @@ export function pressAndReleaseKeys(keyboard, keys, now, pressedState, releasedS
   } catch (error) {
     failure = error
   }
-  for (const key of held.reverse()) {
+  for (let i = held.length - 1; i >= 0; i--) {
     try {
-      keyboard.notify_key(now(), key, releasedState)
+      keyboard.notify_key(now(), held[i], releasedState)
     } catch (error) {
       failure ??= error
     }
