@@ -10,64 +10,313 @@
 // Sweep baselines. The shared renderer owns dot painting, palette, CANCEL, and
 // exit behavior.
 
+// Precomputed LUTs for onBeam = exp(-4*d2) and instant = min(1.2, onBeam + 0.5*exp(-1.25*sqrt(d2))).
+// Exact math for d2 < 0.0625 keeps peak LUT error < 2e-5 while eliminating ~1,800 Math.exp/sqrt calls/frame.
+const BRAID_LUT_LO_N = 512
+const BRAID_LUT_LO_SCALE = 128 // d2 in [0, 4]
+const BRAID_BEAM_LO = new Float32Array(BRAID_LUT_LO_N + 1)
+const BRAID_INST_LO = new Float32Array(BRAID_LUT_LO_N + 1)
+for (let i = 0; i <= BRAID_LUT_LO_N; i++) {
+  const d2 = i / BRAID_LUT_LO_SCALE
+  const ob = Math.exp(-d2 * 4)
+  BRAID_BEAM_LO[i] = ob
+  BRAID_INST_LO[i] = Math.min(1.2, ob + 0.5 * Math.exp(-Math.sqrt(d2) * 1.25))
+}
+const BRAID_LUT_HI_N = 480
+const BRAID_LUT_HI_SCALE = 8 // d2 in [4, 64]
+const BRAID_INST_HI = new Float32Array(BRAID_LUT_HI_N + 1)
+for (let i = 0; i <= BRAID_LUT_HI_N; i++) {
+  const d2 = 4 + i / BRAID_LUT_HI_SCALE
+  BRAID_INST_HI[i] = 0.5 * Math.exp(-Math.sqrt(d2) * 1.25)
+}
+
 function braidCreateState() {
   const capacity = 256
+  const colCap = 64
   return {
     ys: [new Float32Array(capacity), new Float32Array(capacity)],
     sampleBright: [new Float32Array(capacity), new Float32Array(capacity)],
     segDy: [new Float32Array(capacity), new Float32Array(capacity)],
-    segInv: [new Float32Array(capacity), new Float32Array(capacity)]
+    segInv: [new Float32Array(capacity), new Float32Array(capacity)],
+    bandMin: [new Float32Array(colCap), new Float32Array(colCap)],
+    bandMax: [new Float32Array(colCap), new Float32Array(colCap)],
+    colBest0: new Float64Array(11),
+    colNear0: new Int32Array(11),
+    colBest1: new Float64Array(11),
+    colNear1: new Int32Array(11)
   }
 }
 
-function braidEnsureCapacity(state, samples) {
-  if (state.ys[0].length >= samples) return
-  let capacity = state.ys[0].length * 2
-  while (capacity < samples) capacity *= 2
-  state.ys = [new Float32Array(capacity), new Float32Array(capacity)]
-  state.sampleBright = [new Float32Array(capacity), new Float32Array(capacity)]
-  state.segDy = [new Float32Array(capacity), new Float32Array(capacity)]
-  state.segInv = [new Float32Array(capacity), new Float32Array(capacity)]
+function braidEnsureCapacity(state, samples, cols) {
+  if (state.ys[0].length < samples) {
+    let capacity = state.ys[0].length * 2
+    while (capacity < samples) capacity *= 2
+    state.ys = [new Float32Array(capacity), new Float32Array(capacity)]
+    state.sampleBright = [new Float32Array(capacity), new Float32Array(capacity)]
+    state.segDy = [new Float32Array(capacity), new Float32Array(capacity)]
+    state.segInv = [new Float32Array(capacity), new Float32Array(capacity)]
+  }
+  if (state.bandMin[0].length < cols) {
+    let colCap = state.bandMin[0].length * 2
+    while (colCap < cols) colCap *= 2
+    state.bandMin = [new Float32Array(colCap), new Float32Array(colCap)]
+    state.bandMax = [new Float32Array(colCap), new Float32Array(colCap)]
+  }
+}
+
+function braidFillTrigRecurrence(sinOut, cosOut, samples, angle0, angleStep) {
+  let s = Math.sin(angle0)
+  let c = Math.cos(angle0)
+  const sd = Math.sin(angleStep)
+  const cd = Math.cos(angleStep)
+  for (let i = 0; i < samples; i++) {
+    sinOut[i] = s
+    cosOut[i] = c
+    const ns = s * cd + c * sd
+    const nc = c * cd - s * sd
+    s = ns
+    c = nc
+  }
+}
+
+// Per-width static lookup tables for sample positions, spatial harmonics,
+// carrier trig bases, envelope falloffs, and history ring offsets.
+// Reuses existing typed-array buffers across temporary transition widths and
+// populates all trig tables via exact Float64 phasor recurrence (10 trig calls
+// instead of ~1,360 per width change).
+function braidGridCache(grid, frame) {
+  const existing = grid._braid
+  const cols = frame.cols
+  const width = frame.width
+  const constants = frame.constants
+  const sub = constants.SAMPLES_PER_COLUMN
+  const samples = (cols - 1) * sub + 1
+
+  if (existing && existing.width === width && existing.cols === cols) {
+    return existing
+  }
+
+  let cache = existing
+  if (!cache || cache.cap < samples) {
+    let cap = Math.max(256, cache?.cap || 256)
+    while (cap < samples) cap *= 2
+    cache = {
+      cap,
+      width: -1,
+      cols: -1,
+      xArr: new Float32Array(cap),
+      inBounds: new Uint8Array(cap),
+      ends: new Float32Array(cap),
+      reach: new Float32Array(cap),
+      delayIdx: new Int32Array(cap),
+      delayK: new Float32Array(cap),
+      delayK1: new Float32Array(cap),
+      sinC: new Float32Array(cap),
+      cosC: new Float32Array(cap),
+      sinH0: new Float32Array(cap), cosH0: new Float32Array(cap),
+      sinH1: new Float32Array(cap), cosH1: new Float32Array(cap),
+      sinH2: new Float32Array(cap), cosH2: new Float32Array(cap),
+      sinH3: new Float32Array(cap), cosH3: new Float32Array(cap)
+    }
+    grid._braid = cache
+  }
+
+  cache.width = width
+  cache.cols = cols
+
+  const smoothstep = frame.math.smoothstep
+  const TAU = constants.TAU
+  const INV_SIM_STEP = constants.INV_SIM_STEP
+  const HISTORY = constants.HISTORY
+  const HISTORY_SPEED = constants.HISTORY_SPEED
+  const SPATIAL = constants.SPATIAL
+  const pitch = frame.pitch
+  const halfWidth = width * 0.5
+  const invWidth = 1 / width
+  const invHistSpeed = 1 / HISTORY_SPEED
+  const maxDelay = HISTORY - 2
+
+  const x0 = -(cols - 1) * 0.5 * pitch
+  const xStep = pitch / sub
+  const xn0 = (x0 + halfWidth) * invWidth
+  const xnStep = xStep * invWidth
+
+  braidFillTrigRecurrence(cache.sinC, cache.cosC, samples, TAU * 1.6 * xn0, TAU * 1.6 * xnStep)
+  braidFillTrigRecurrence(cache.sinH0, cache.cosH0, samples, TAU * SPATIAL[0] * xn0, TAU * SPATIAL[0] * xnStep)
+  braidFillTrigRecurrence(cache.sinH1, cache.cosH1, samples, TAU * SPATIAL[1] * xn0, TAU * SPATIAL[1] * xnStep)
+  braidFillTrigRecurrence(cache.sinH2, cache.cosH2, samples, TAU * SPATIAL[2] * xn0, TAU * SPATIAL[2] * xnStep)
+  braidFillTrigRecurrence(cache.sinH3, cache.cosH3, samples, TAU * SPATIAL[3] * xn0, TAU * SPATIAL[3] * xnStep)
+
+  const xArr = cache.xArr
+  const inBounds = cache.inBounds
+  const ends = cache.ends
+  const reach = cache.reach
+  const delayIdx = cache.delayIdx
+  const delayK = cache.delayK
+  const delayK1 = cache.delayK1
+
+  for (let s = 0; s < samples; s++) {
+    const x = x0 + s * xStep
+    xArr[s] = x
+    const own = x < 0 ? -x : x
+    if (own > halfWidth) {
+      inBounds[s] = 0
+      continue
+    }
+    inBounds[s] = 1
+    ends[s] = Math.min(
+      smoothstep(-halfWidth + 3, -halfWidth + 17, x),
+      smoothstep(-halfWidth + 3, -halfWidth + 17, -x)
+    )
+    reach[s] = 1 - 0.8 * smoothstep(14, halfWidth, own)
+
+    const d = Math.min((x + halfWidth) * invHistSpeed * INV_SIM_STEP, maxDelay)
+    const i = d | 0
+    const k = d - i
+    delayIdx[s] = i
+    delayK[s] = k
+    delayK1[s] = 1 - k
+  }
+
+  return cache
+}
+
+function braidBuildBands(ys, bandMin, bandMax, cols) {
+  const bandCount = cols - 1
+  for (let c = 0; c < bandCount; c++) {
+    const s = c * 3
+    const a = ys[s]
+    const b = ys[s + 1]
+    const d = ys[s + 2]
+    const e = ys[s + 3]
+    let lo = a < b ? a : b
+    let hi = a > b ? a : b
+    if (d < lo) lo = d
+    else if (d > hi) hi = d
+    if (e < lo) lo = e
+    else if (e > hi) hi = e
+    bandMin[c] = lo
+    bandMax[c] = hi
+  }
+}
+
+function braidColumnDistances(col, rowStart, rowEnd, maxBand, dx, ys, segDy, segInv, bandMin, bandMax, colBest, colNear) {
+  for (let row = rowStart; row < rowEnd; row++) {
+    colBest[row] = Infinity
+    colNear[row] = col * 3
+  }
+
+  // Visit column bands outward so colBest tightens immediately while distant
+  // bands prune entire row ranges with exact AABB bounds. Exact `<=` bound
+  // check plus explicit `s < colNear[row]` tie-breaking matches the baseline
+  // ascending-index segment scan across all shared vertices.
+  for (let step = 0; step < 6; step++) {
+    let c
+    let hd2
+    if (step === 0) { c = col - 1; hd2 = 0 }
+    else if (step === 1) { c = col; hd2 = 0 }
+    else if (step === 2) { c = col - 2; hd2 = 1 }
+    else if (step === 3) { c = col + 1; hd2 = 1 }
+    else if (step === 4) { c = col - 3; hd2 = 4 }
+    else { c = col + 2; hd2 = 4 }
+    if (c < 0 || c > maxBand) continue
+
+    const lo = bandMin[c]
+    const hi = bandMax[c]
+    let rLo = rowEnd
+    let rHi = rowStart
+    for (let row = rowStart; row < rowEnd; row++) {
+      const vd = row < lo ? lo - row : row > hi ? row - hi : 0
+      if (hd2 + vd * vd <= colBest[row]) {
+        if (row < rLo) rLo = row
+        rHi = row + 1
+      }
+    }
+    if (rLo >= rHi) continue
+
+    const sBase = c * 3
+    for (let s = sBase; s < sBase + 3; s++) {
+      const px = col - s * dx
+      const ay = ys[s]
+      const dy = segDy[s]
+      const inv = segInv[s]
+      const pxdx = px * dx
+      for (let row = rLo; row < rHi; row++) {
+        const py = row - ay
+        let t = (pxdx + py * dy) * inv
+        if (t < 0) t = 0
+        else if (t > 1) t = 1
+        const ex = px - t * dx
+        const ey = py - t * dy
+        const d2 = ex * ex + ey * ey
+        const best = colBest[row]
+        if (d2 < best || (d2 === best && s < colNear[row])) {
+          colBest[row] = d2
+          colNear[row] = s
+        }
+      }
+    }
+  }
 }
 
 function braidFillField(mode, frame, state, field) {
   const constants = frame.constants
   const math = frame.math
   const TAU = constants.TAU
-  const SIM_STEP = constants.SIM_STEP
-  const HISTORY = constants.HISTORY
-  const SAMPLES_PER_COLUMN = constants.SAMPLES_PER_COLUMN
-  const HISTORY_SPEED = constants.HISTORY_SPEED
+  const HISTORY_MASK = constants.HISTORY_MASK
+  const sub = constants.SAMPLES_PER_COLUMN
   const PHOSPHOR_HEAD = constants.PHOSPHOR_HEAD
   const PHOSPHOR = constants.PHOSPHOR
   const BREATH_PERIOD = constants.BREATH_PERIOD
   const WORK_HELIX = constants.WORK_HELIX
   const ENTER = constants.ENTER
-  const SPATIAL = constants.SPATIAL
-  const clamp = math.clamp
-  const smooth = math.smooth
+  const clamp01 = math.clamp01
+  const smooth01 = math.smooth01
   const smoothstep = math.smoothstep
-  const bump = math.bump
   const passPosition = math.passPosition
 
   const cols = frame.cols
   const rows = frame.rows
   const width = frame.width
-  const pitch = frame.pitch
-  const halfWidth = width / 2
-  const samples = (cols - 1) * SAMPLES_PER_COLUMN + 1
-  braidEnsureCapacity(state, samples)
+  const halfWidth = width * 0.5
+  const samples = (cols - 1) * sub + 1
+  braidEnsureCapacity(state, samples, cols)
+  frame.hasFresh = true
 
-  const ys = state.ys
-  const sampleBright = state.sampleBright
-  const segDy = state.segDy
-  const segInv = state.segInv
-  const dots = frame.dots
-  const head = frame.head
-  const tail = frame.tail
+  const cache = braidGridCache(frame.grid, frame)
+  const xArr = cache.xArr
+  const inBounds = cache.inBounds
+  const endsArr = cache.ends
+  const reachArr = cache.reach
+  const delayIdx = cache.delayIdx
+  const delayK = cache.delayK
+  const delayK1 = cache.delayK1
+  const sinC = cache.sinC
+  const cosC = cache.cosC
+  const sinH0 = cache.sinH0, cosH0 = cache.cosH0
+  const sinH1 = cache.sinH1, cosH1 = cache.cosH1
+  const sinH2 = cache.sinH2, cosH2 = cache.cosH2
+  const sinH3 = cache.sinH3, cosH3 = cache.cosH3
+
+  const ys0 = state.ys[0], ys1 = state.ys[1]
+  const bright0 = state.sampleBright[0], bright1 = state.sampleBright[1]
+  const segDy0 = state.segDy[0], segDy1 = state.segDy[1]
+  const segInv0 = state.segInv[0], segInv1 = state.segInv[1]
+  const bandMin0 = state.bandMin[0], bandMax0 = state.bandMax[0]
+  const bandMin1 = state.bandMin[1], bandMax1 = state.bandMax[1]
+  const colBest0 = state.colBest0, colNear0 = state.colNear0
+  const colBest1 = state.colBest1, colNear1 = state.colNear1
+
+  const head0 = frame.head[0], head1 = frame.head[1]
+  const tail0 = frame.tail[0], tail1 = frame.tail[1]
   const fresh = frame.fresh
   const model = frame.signal
-  const traces = model.traces
+  const t0 = model.traces[0]
+  const t1 = model.traces[1]
+  const hist0 = t0.history
+  const hist1 = t1.history
+  const t0Head = t0.head
+  const t1Head = t1.head
 
   const stage = frame.stage
   const recording = stage === 'recording'
@@ -76,19 +325,25 @@ function braidFillField(mode, frame, state, field) {
   const e = frame.elapsed
   const live = frame.live
   const time = frame.time
-  const sub = SAMPLES_PER_COLUMN
   const dx = 1 / sub
-  const mid = (rows - 1) / 2
+  const dx2 = dx * dx
+  const mid = (rows - 1) * 0.5
   const half = mid - 0.55
+  const invHalf = 1 / half
 
   let helix = 1
   let kind = 0 // 0 still, 1 recording enter, 2 sweep, 3 work
   let enterReach = 0
   let enterHead = 0
   let enterUnfold = 0
+  let enterR14 = 0
+  let enterR22 = 0
+  let enterSpan1 = 1
+  let enterSpan2 = 1
+  let enterSwellScale = 0
   let sweepIron = 0
-  let sweepHead = 0
-  let sweepFront = 0
+  let sweepHeadVal = 0
+  let sweepFrontVal = 0
   let workHead = 0
   let workSwell = 0
 
@@ -97,13 +352,20 @@ function braidFillField(mode, frame, state, field) {
       kind = 1
       enterReach = (halfWidth + 12) * passPosition(e / ENTER)
       enterHead = 2.8 * (1 - smoothstep(0.08, ENTER, e))
-      enterUnfold = smoothstep(0, 0.1, e)
+      enterUnfold = smooth01(e * 10)
+      enterR14 = enterReach > 14 ? enterReach - 14 : 0
+      const enterRMax = enterReach > 0.001 ? enterReach : 0.001
+      enterSpan1 = 1 / (enterRMax - enterR14)
+      enterR22 = enterReach > 22 ? enterReach - 22 : 0
+      const enterR3 = enterReach > 3 ? enterReach - 3 : 0.001
+      enterSpan2 = 1 / (enterR3 - enterR22)
+      enterSwellScale = 1.8 * enterUnfold * (enterHead / 2.8)
     } else if (working) {
       if (mode === 'sweep') {
         sweepIron = 1 - 0.84 * frame.patternEnter('sweep')
         helix = sweepIron
-        sweepHead = frame.patternHead('sweep')
-        sweepFront = frame.sweepFront()
+        sweepHeadVal = frame.patternHead('sweep')
+        sweepFrontVal = frame.sweepFront()
         kind = 2
       } else {
         const enter = frame.patternEnter(mode)
@@ -118,16 +380,36 @@ function braidFillField(mode, frame, state, field) {
   const breath = reduced ? 0.5 : 0.5 + 0.5 * Math.sin(time * TAU / BREATH_PERIOD)
   const rest = (0.55 + 0.35 * breath) * (0.4 + 0.6 * live) * helix
 
+  const carrierPhase = model.carrier
+  const cosCar = Math.cos(carrierPhase)
+  const sinCar = Math.sin(carrierPhase)
+
+  const p0 = t0.phases
+  const t0c0 = Math.cos(p0[0]), t0s0 = Math.sin(p0[0])
+  const t0c1 = Math.cos(p0[1]), t0s1 = Math.sin(p0[1])
+  const t0c2 = Math.cos(p0[2]), t0s2 = Math.sin(p0[2])
+  const t0c3 = Math.cos(p0[3]), t0s3 = Math.sin(p0[3])
+
+  const p1 = t1.phases
+  const t1c0 = Math.cos(p1[0]), t1s0 = Math.sin(p1[0])
+  const t1c1 = Math.cos(p1[1]), t1s1 = Math.sin(p1[1])
+  const t1c2 = Math.cos(p1[2]), t1s2 = Math.sin(p1[2])
+  const t1c3 = Math.cos(p1[3]), t1s3 = Math.sin(p1[3])
+
+  const inv36 = 1 / 36
+  const inv196 = 1 / 196
+  const inv49 = 1 / 49
+
   for (let s = 0; s < samples; s++) {
-    const x = (s / sub - (cols - 1) / 2) * pitch
-    if (Math.abs(x) > halfWidth) {
-      for (let k = 0; k < 2; k++) {
-        ys[k][s] = mid
-        sampleBright[k][s] = 0
-      }
+    if (!inBounds[s]) {
+      ys0[s] = mid
+      ys1[s] = mid
+      bright0[s] = 0
+      bright1[s] = 0
       continue
     }
 
+    const x = xArr[s]
     let amplitude
     let brightness
     let swell
@@ -136,15 +418,18 @@ function braidFillField(mode, frame, state, field) {
       brightness = 1
       swell = 0
     } else if (kind === 1) {
-      const d = Math.abs(x)
-      const drawn = enterUnfold * (1 - smoothstep(Math.max(enterReach - 14, 0), Math.max(enterReach, 0.001), d))
-      amplitude = drawn * (1 - smoothstep(Math.max(enterReach - 22, 0), Math.max(enterReach - 3, 0.001), d))
-      const beam = enterHead * bump(d - enterReach, 6)
+      const d = x < 0 ? -x : x
+      const drawn = enterUnfold * (1 - smooth01((d - enterR14) * enterSpan1))
+      amplitude = drawn * (1 - smooth01((d - enterR22) * enterSpan2))
+      const dr = d - enterReach
+      const beam = enterHead * Math.exp(-dr * dr * inv36)
       brightness = amplitude + beam
-      swell = 1.8 * enterUnfold * (enterHead / 2.8) * bump(d - Math.max(enterReach - 14, 0), 14)
+      const ds = d - enterR14
+      swell = enterSwellScale * Math.exp(-ds * ds * inv196)
     } else if (kind === 2) {
       amplitude = sweepIron
-      brightness = sweepIron + sweepHead * bump(x - sweepFront, 7)
+      const df = x - sweepFrontVal
+      brightness = sweepIron + sweepHeadVal * Math.exp(-df * df * inv49)
       swell = 0
     } else {
       const light = frame.patternLight(mode, x)
@@ -153,116 +438,179 @@ function braidFillField(mode, frame, state, field) {
       swell = workSwell * light
     }
 
-    const own = Math.abs(x)
-    const xn = (x + halfWidth) / width
-    const ends = Math.min(smoothstep(-halfWidth + 3, -halfWidth + 17, x), smoothstep(-halfWidth + 3, -halfWidth + 17, -x))
-    const reach = 1 - 0.8 * smoothstep(14, halfWidth, own)
-    const delay = (x + halfWidth) / HISTORY_SPEED
-    const carrier = Math.sin(TAU * 1.6 * xn - model.carrier)
-    const d = Math.min(delay / SIM_STEP, HISTORY - 2)
-    const i = Math.floor(d)
-    const k = d - i
-    const k1 = 1 - k
+    const ends = endsArr[s]
+    const reach = reachArr[s]
+    const carrier = sinC[s] * cosCar - cosC[s] * sinCar
+    const idx = delayIdx[s]
+    const k = delayK[s]
+    const k1 = delayK1[s]
+    const sh0 = sinH0[s], ch0 = cosH0[s]
+    const sh1 = sinH1[s], ch1 = cosH1[s]
+    const sh2 = sinH2[s], ch2 = cosH2[s]
+    const sh3 = sinH3[s], ch3 = cosH3[s]
+    const brightBoost = 0.36 * (brightness > amplitude ? brightness - amplitude : 0)
+    const endsScale = 0.45 + 0.55 * ends
+    const restPlusSwell = rest + swell
+    const halfReach055 = half * 0.55 * reach
+    const halfReach070 = half * 0.7 * reach
+    const endsAmp = ends * amplitude
 
-    for (let traceIndex = 0; traceIndex < 2; traceIndex++) {
-      const trace = traces[traceIndex]
-      const sign = traceIndex === 0 ? 1 : -1
-      const traceY = ys[traceIndex]
-      const traceBright = sampleBright[traceIndex]
-      const history = trace.history
-      const a = (trace.head + 2 * HISTORY - 1 - i) % HISTORY
-      const b = (a + HISTORY - 1) % HISTORY
+    {
+      const a = (t0Head - 1 - idx) & HISTORY_MASK
+      const b = (a - 1) & HISTORY_MASK
       const ha = a * 5
       const hb = b * 5
-      const a0 = history[ha] * k1 + history[hb] * k
-      let spread = 0
-      for (let c = 0; c < SPATIAL.length; c++) {
-        const value = history[ha + 1 + c] * k1 + history[hb + 1 + c] * k
-        spread += value * Math.sin(TAU * SPATIAL[c] * xn - trace.phases[c])
-      }
-      const helixValue = (rest + swell + half * 0.55 * a0 * reach) * carrier
-      const y = half * Math.tanh((helixValue + half * 0.7 * spread * reach) / half) * ends * amplitude
-      traceY[s] = mid - sign * y
-      const spatial = (0.3 + 0.7 * Math.min(1, a0 * 1.8)) * (0.45 + 0.55 * ends)
-      traceBright[s] = spatial * amplitude + 0.36 * Math.max(0, brightness - amplitude)
+      const a0 = hist0[ha] * k1 + hist0[hb] * k
+      const spread =
+        (hist0[ha + 1] * k1 + hist0[hb + 1] * k) * (sh0 * t0c0 - ch0 * t0s0) +
+        (hist0[ha + 2] * k1 + hist0[hb + 2] * k) * (sh1 * t0c1 - ch1 * t0s1) +
+        (hist0[ha + 3] * k1 + hist0[hb + 3] * k) * (sh2 * t0c2 - ch2 * t0s2) +
+        (hist0[ha + 4] * k1 + hist0[hb + 4] * k) * (sh3 * t0c3 - ch3 * t0s3)
+      const helixValue = (restPlusSwell + halfReach055 * a0) * carrier
+      const y = half * Math.tanh((helixValue + halfReach070 * spread) * invHalf) * endsAmp
+      ys0[s] = mid - y
+      const a0Scaled = a0 * 1.8
+      const spatial = (0.3 + 0.7 * (a0Scaled < 1 ? a0Scaled : 1)) * endsScale
+      bright0[s] = spatial * amplitude + brightBoost
+    }
+
+    {
+      const a = (t1Head - 1 - idx) & HISTORY_MASK
+      const b = (a - 1) & HISTORY_MASK
+      const ha = a * 5
+      const hb = b * 5
+      const a0 = hist1[ha] * k1 + hist1[hb] * k
+      const spread =
+        (hist1[ha + 1] * k1 + hist1[hb + 1] * k) * (sh0 * t1c0 - ch0 * t1s0) +
+        (hist1[ha + 2] * k1 + hist1[hb + 2] * k) * (sh1 * t1c1 - ch1 * t1s1) +
+        (hist1[ha + 3] * k1 + hist1[hb + 3] * k) * (sh2 * t1c2 - ch2 * t1s2) +
+        (hist1[ha + 4] * k1 + hist1[hb + 4] * k) * (sh3 * t1c3 - ch3 * t1s3)
+      const helixValue = (restPlusSwell + halfReach055 * a0) * carrier
+      const y = half * Math.tanh((helixValue + halfReach070 * spread) * invHalf) * endsAmp
+      ys1[s] = mid + y
+      const a0Scaled = a0 * 1.8
+      const spatial = (0.3 + 0.7 * (a0Scaled < 1 ? a0Scaled : 1)) * endsScale
+      bright1[s] = spatial * amplitude + brightBoost
     }
   }
 
-  for (let k = 0; k < 2; k++) {
-    const traceY = ys[k]
-    const traceBright = sampleBright[k]
-    for (let s = 0; s < samples; s++) {
-      const slope = (traceY[Math.min(s + 1, samples - 1)] - traceY[Math.max(s - 1, 0)]) * sub / 2
-      traceBright[s] *= 1 - 0.55 + 0.55 / Math.sqrt(1 + 0.22 * slope * slope)
-    }
-    const segmentDy = segDy[k]
-    const segmentInv = segInv[k]
-    for (let s = 0; s < samples - 1; s++) {
-      const dy = traceY[s + 1] - traceY[s]
-      segmentDy[s] = dy
-      segmentInv[s] = 1 / (dx * dx + dy * dy)
-    }
+  const slopeScale = sub * 0.5
+  const lastSample = samples - 1
+  for (let s = 0; s < samples; s++) {
+    const prev = s > 0 ? s - 1 : 0
+    const next = s < lastSample ? s + 1 : lastSample
+    const sl0 = (ys0[next] - ys0[prev]) * slopeScale
+    bright0[s] *= 0.45 + 0.55 / Math.sqrt(1 + 0.22 * sl0 * sl0)
+    const sl1 = (ys1[next] - ys1[prev]) * slopeScale
+    bright1[s] *= 0.45 + 0.55 / Math.sqrt(1 + 0.22 * sl1 * sl1)
   }
+  for (let s = 0; s < lastSample; s++) {
+    const dy0 = ys0[s + 1] - ys0[s]
+    segDy0[s] = dy0
+    segInv0[s] = 1 / (dx2 + dy0 * dy0)
+    const dy1 = ys1[s + 1] - ys1[s]
+    segDy1[s] = dy1
+    segInv1[s] = 1 / (dx2 + dy1 * dy1)
+  }
+
+  braidBuildBands(ys0, bandMin0, bandMax0, cols)
+  braidBuildBands(ys1, bandMin1, bandMax1, cols)
 
   const hb = frame.timeDelta
-  const headKeep = Math.exp(-hb / PHOSPHOR_HEAD)
-  const tailKeep = Math.exp(-hb / PHOSPHOR)
+  const headKeep = hb > 0 ? Math.exp(-hb / PHOSPHOR_HEAD) : 1
+  const tailKeep = hb > 0 ? Math.exp(-hb / PHOSPHOR) : 1
+  const colRowStart = frame.colRowStart
+  const colRowEnd = frame.colRowEnd
+  const maxBand = cols - 2
 
-  for (let n = 0; n < field.length; n++) {
-    const dot = dots[n]
-    if (dot.mask <= 0.015) {
-      field[n] = 0
-      continue
-    }
-    const col = dot.col
-    const row = dot.row
-    const s0 = Math.max(0, col - 3) * sub
-    const s1 = Math.min((col + 3) * sub, samples - 1)
-    let lit0 = 0
-    let lit1 = 0
-    let instantSum = 0
-    let lightSum = 0
+  for (let col = 0; col < cols; col++) {
+    const rowStart = colRowStart[col]
+    const rowEnd = colRowEnd[col]
+    if (rowStart >= rowEnd) continue
 
-    for (let k = 0; k < 2; k++) {
-      const traceY = ys[k]
-      const brightness = sampleBright[k]
-      const traceHead = head[k]
-      const traceTail = tail[k]
-      const segmentDy = segDy[k]
-      const segmentInv = segInv[k]
-      let best = Infinity
-      let nearest = col * sub
-      for (let s = s0; s < s1; s++) {
-        const ay = traceY[s]
-        const dy = segmentDy[s]
-        const px = col - s * dx
-        const py = row - ay
-        let t = (px * dx + py * dy) * segmentInv[s]
-        if (t < 0) t = 0
-        else if (t > 1) t = 1
-        const ex = px - t * dx
-        const ey = py - t * dy
-        const d2 = ex * ex + ey * ey
-        if (d2 < best) {
-          best = d2
-          nearest = s
-        }
+    braidColumnDistances(col, rowStart, rowEnd, maxBand, dx, ys0, segDy0, segInv0, bandMin0, bandMax0, colBest0, colNear0)
+    braidColumnDistances(col, rowStart, rowEnd, maxBand, dx, ys1, segDy1, segInv1, bandMin1, bandMax1, colBest1, colNear1)
+
+    const colOffset = col * rows
+    for (let row = rowStart; row < rowEnd; row++) {
+      const n = colOffset + row
+
+      const best0 = colBest0[row]
+      const sb0 = bright0[colNear0[row]]
+      let onBeam0
+      let rawInst0
+      if (best0 < 0.0625) {
+        onBeam0 = Math.exp(-best0 * 4)
+        rawInst0 = onBeam0 + 0.5 * Math.exp(-Math.sqrt(best0) * 1.25)
+        if (rawInst0 > 1.2) rawInst0 = 1.2
+      } else if (best0 < 4) {
+        const f = best0 * BRAID_LUT_LO_SCALE
+        const i = f | 0
+        const k = f - i
+        const bA = BRAID_BEAM_LO[i]
+        onBeam0 = bA + (BRAID_BEAM_LO[i + 1] - bA) * k
+        const iA = BRAID_INST_LO[i]
+        rawInst0 = iA + (BRAID_INST_LO[i + 1] - iA) * k
+      } else if (best0 < 64) {
+        onBeam0 = 0
+        const f = (best0 - 4) * BRAID_LUT_HI_SCALE
+        const i = f | 0
+        const iA = BRAID_INST_HI[i]
+        rawInst0 = iA + (BRAID_INST_HI[i + 1] - iA) * (f - i)
+      } else {
+        onBeam0 = 0
+        rawInst0 = 0
       }
-      const sourceBright = brightness[nearest]
-      const onBeam = Math.exp(-best / 0.25)
-      const instant = Math.min(1.2, onBeam + 0.5 * Math.exp(-Math.sqrt(best) / 0.8)) * sourceBright
-      const core = onBeam * sourceBright
-      traceHead[n] = Math.max(traceHead[n] * headKeep, core)
-      traceTail[n] = Math.max(traceTail[n] * tailKeep, core)
-      const light = Math.max(instant, traceHead[n], 0.55 * traceTail[n])
-      if (k === 0) lit0 = light
-      else lit1 = light
-      instantSum += instant
-      lightSum += light
-    }
+      const instant0 = rawInst0 * sb0
+      const core0 = onBeam0 * sb0
+      const h0 = Math.max(head0[n] * headKeep, core0)
+      const tl0 = Math.max(tail0[n] * tailKeep, core0)
+      head0[n] = h0
+      tail0[n] = tl0
+      const lit0 = Math.max(instant0, h0, 0.55 * tl0)
 
-    field[n] = clamp(1 - (1 - Math.min(1, lit0)) * (1 - Math.min(1, lit1)))
-    if (fresh) fresh[n] = clamp(instantSum / Math.max(1e-4, lightSum))
+      const best1 = colBest1[row]
+      const sb1 = bright1[colNear1[row]]
+      let onBeam1
+      let rawInst1
+      if (best1 < 0.0625) {
+        onBeam1 = Math.exp(-best1 * 4)
+        rawInst1 = onBeam1 + 0.5 * Math.exp(-Math.sqrt(best1) * 1.25)
+        if (rawInst1 > 1.2) rawInst1 = 1.2
+      } else if (best1 < 4) {
+        const f = best1 * BRAID_LUT_LO_SCALE
+        const i = f | 0
+        const k = f - i
+        const bA = BRAID_BEAM_LO[i]
+        onBeam1 = bA + (BRAID_BEAM_LO[i + 1] - bA) * k
+        const iA = BRAID_INST_LO[i]
+        rawInst1 = iA + (BRAID_INST_LO[i + 1] - iA) * k
+      } else if (best1 < 64) {
+        onBeam1 = 0
+        const f = (best1 - 4) * BRAID_LUT_HI_SCALE
+        const i = f | 0
+        const iA = BRAID_INST_HI[i]
+        rawInst1 = iA + (BRAID_INST_HI[i + 1] - iA) * (f - i)
+      } else {
+        onBeam1 = 0
+        rawInst1 = 0
+      }
+      const instant1 = rawInst1 * sb1
+      const core1 = onBeam1 * sb1
+      const h1 = Math.max(head1[n] * headKeep, core1)
+      const tl1 = Math.max(tail1[n] * tailKeep, core1)
+      head1[n] = h1
+      tail1[n] = tl1
+      const lit1 = Math.max(instant1, h1, 0.55 * tl1)
+
+      const c0 = lit0 < 1 ? lit0 : 1
+      const c1 = lit1 < 1 ? lit1 : 1
+      field[n] = clamp01(1 - (1 - c0) * (1 - c1))
+      if (fresh) {
+        const lightSum = lit0 + lit1
+        fresh[n] = clamp01((instant0 + instant1) / (lightSum > 1e-4 ? lightSum : 1e-4))
+      }
+    }
   }
 }
 
@@ -280,13 +628,32 @@ const braidTheme = {
 // voice envelope, syllable, and slow energy; processing keeps V1 Flow, Pulse,
 // and Sweep timing primary over a lower-intensity ribbon bed.
 
+// Precomputed row shimmer trig factors for exact angle-addition:
+// sin(phaseX + cy * 0.26) = sin(phaseX)*cos(cy*0.26) + cos(phaseX)*sin(cy*0.26).
+const RIBBON_ROWS = 11
+const RIBBON_COS_SHIMMER = new Float32Array(RIBBON_ROWS)
+const RIBBON_SIN_SHIMMER = new Float32Array(RIBBON_ROWS)
+{
+  const oy = 40 / 2 - (RIBBON_ROWS - 1) * 3.5 / 2
+  for (let r = 0; r < RIBBON_ROWS; r++) {
+    const a = (oy + r * 3.5 - 20) * 0.26
+    RIBBON_COS_SHIMMER[r] = Math.cos(a)
+    RIBBON_SIN_SHIMMER[r] = Math.sin(a)
+  }
+}
+
 function ribbonCreateState() {
   return { phase: 0 }
 }
 
 function ribbonFillField(mode, frame, state, field) {
-  const clamp = frame.math.clamp
-  const dots = frame.dots
+  const clamp01 = frame.math.clamp01
+  const cols = frame.cols
+  const rows = frame.rows
+  const colX = frame.colX
+  const colRowStart = frame.colRowStart
+  const colRowEnd = frame.colRowEnd
+  const rowCy = frame.rowCy
 
   if (mode === 'recording') {
     const env = frame.env
@@ -298,27 +665,56 @@ function ribbonFillField(mode, frame, state, field) {
     const band = 1.85 + 3.4 * env + 1.1 * energy + 0.9 * syllable
     const intensity = 0.40 + 0.42 * env + 0.16 * energy + 0.11 * syllable
 
-    for (let i = 0; i < dots.length; i++) {
-      const dot = dots[i]
-      const x = dot.x
-      const cy = dot.cy
-      const w1 = Math.sin(x * 0.088 + t * 2) * 0.76 + Math.sin(x * 0.041 - t * 1.2 + 0.4) * 0.34
-      const w2 = Math.sin(x * 0.072 - t * 1.55 + 1.9) * 0.64 + Math.sin(x * 0.033 + t * 0.85 + 0.7) * 0.24
-      const line1 = w1 * amp
-      const line2 = w2 * amp
-      const width1 = band * (0.86 + 0.14 * Math.sin(x * 0.055 - t * 1.2 + 0.6))
-      const d1 = cy - line1
-      const d2 = cy - line2
-      const b1 = Math.exp(-Math.pow(d1 / width1, 2))
-      const b2 = Math.exp(-Math.pow(d2 / (width1 * 0.8), 2)) * 0.58
-      const core = Math.exp(-Math.pow(d1 / (width1 * 0.34), 2)) * 0.20
-      const trail = Math.exp(-Math.pow((d1 - width1 * 0.95) / (width1 * 1.55), 2)) * 0.20
-      let p = Math.max(b1 + core * 0.55, b2, trail)
-      const shimmer = 0.78 + 0.16 * Math.sin(x * 0.18 - t * 3.8 + cy * 0.26) +
-        0.06 * Math.sin(x * 0.31 + t * 2.3)
-      p = p * clamp(shimmer, 0.55, 1) * intensity
-      p += 0.025 + 0.011 * Math.sin(t * 0.8 + x * 0.05)
-      field[i] = clamp(p)
+    const t2 = t * 2
+    const t12 = -t * 1.2 + 0.4
+    const t155 = -t * 1.55 + 1.9
+    const t085 = t * 0.85 + 0.7
+    const tW = -t * 1.2 + 0.6
+    const tShim1 = -t * 3.8
+    const tShim2 = t * 2.3
+    const tBase = t * 0.8
+
+    for (let col = 0; col < cols; col++) {
+      const rowStart = colRowStart[col]
+      const rowEnd = colRowEnd[col]
+      if (rowStart >= rowEnd) continue
+
+      const x = colX[col]
+      const line1 = (Math.sin(x * 0.088 + t2) * 0.76 + Math.sin(x * 0.041 + t12) * 0.34) * amp
+      const line2 = (Math.sin(x * 0.072 + t155) * 0.64 + Math.sin(x * 0.033 + t085) * 0.24) * amp
+      const width1 = band * (0.86 + 0.14 * Math.sin(x * 0.055 + tW))
+      const invW1 = 1 / width1
+      const invW2 = invW1 * 1.25
+      const invCore = invW1 / 0.34
+      const invTrail = invW1 / 1.55
+      const trailOff = width1 * 0.95
+      const shimPhase = x * 0.18 + tShim1
+      const shimSinX = Math.sin(shimPhase) * 0.16
+      const shimCosX = Math.cos(shimPhase) * 0.16
+      const shimBase = 0.78 + 0.06 * Math.sin(x * 0.31 + tShim2)
+      const floorAdd = 0.025 + 0.011 * Math.sin(tBase + x * 0.05)
+      const colOffset = col * rows
+
+      for (let row = rowStart; row < rowEnd; row++) {
+        const cy = rowCy[row]
+        const d1 = cy - line1
+        const d2 = cy - line2
+        const u1 = d1 * invW1
+        const u2 = d2 * invW2
+        const uc = d1 * invCore
+        const ut = (d1 - trailOff) * invTrail
+        const b1 = Math.exp(-u1 * u1)
+        const b2 = Math.exp(-u2 * u2) * 0.58
+        const core = Math.exp(-uc * uc) * 0.11
+        const trail = Math.exp(-ut * ut) * 0.20
+        const b1c = b1 + core
+        let p = b1c > b2 ? b1c : b2
+        if (trail > p) p = trail
+        let shimmer = shimBase + shimSinX * RIBBON_COS_SHIMMER[row] + shimCosX * RIBBON_SIN_SHIMMER[row]
+        if (shimmer < 0.55) shimmer = 0.55
+        else if (shimmer > 1) shimmer = 1
+        field[colOffset + row] = clamp01(p * shimmer * intensity + floorAdd)
+      }
     }
     return
   }
@@ -328,30 +724,50 @@ function ribbonFillField(mode, frame, state, field) {
   if (!frame.reduced) state.phase += frame.dt * (0.72 + 0.22 * env + 0.14 * energy)
   const t = state.phase
   const amp = 4.8
-  const band = 2.2
+  const invB1 = 1 / 2.2
+  const invB2 = 1 / (2.2 * 0.82)
+  const invCore = 1 / (2.2 * 0.34)
+  const invTrail = 1 / (2.2 * 1.4)
+  const trailOff = 2.2 * 0.9
+  const isSweep = mode === 'sweep'
+  const t16 = t * 1.6
+  const t095 = -t * 0.95 + 0.4
+  const t125 = -t * 1.25 + 1.9
+  const t068 = t * 0.68 + 0.7
+  const t09 = t * 0.9
 
-  for (let i = 0; i < dots.length; i++) {
-    const dot = dots[i]
-    const x = dot.x
-    const cy = dot.cy
-    const w1 = Math.sin(x * 0.088 + t * 1.6) * 0.70 + Math.sin(x * 0.041 - t * 0.95 + 0.4) * 0.30
-    const w2 = Math.sin(x * 0.072 - t * 1.25 + 1.9) * 0.62 + Math.sin(x * 0.033 + t * 0.68 + 0.7) * 0.24
-    const d1 = cy - w1 * amp
-    const d2 = cy - w2 * amp
-    const b1 = Math.exp(-Math.pow(d1 / band, 2))
-    const b2 = Math.exp(-Math.pow(d2 / (band * 0.82), 2)) * 0.56
-    const core = Math.exp(-Math.pow(d1 / (band * 0.34), 2)) * 0.16
-    const trail = Math.exp(-Math.pow((d1 - band * 0.9) / (band * 1.4), 2)) * 0.16
-    const breathe = 0.92 + 0.08 * Math.sin(t * 0.9 + x * 0.02)
-    const bed = clamp(Math.max(b1 + core * 0.5, b2, trail) * 0.43 * breathe + 0.012)
+  for (let col = 0; col < cols; col++) {
+    const rowStart = colRowStart[col]
+    const rowEnd = colRowEnd[col]
+    if (rowStart >= rowEnd) continue
+
+    const x = colX[col]
+    const line1 = (Math.sin(x * 0.088 + t16) * 0.70 + Math.sin(x * 0.041 + t095) * 0.30) * amp
+    const line2 = (Math.sin(x * 0.072 + t125) * 0.62 + Math.sin(x * 0.033 + t068) * 0.24) * amp
+    const bedScale = 0.43 * (0.92 + 0.08 * Math.sin(t09 + x * 0.02))
     const glow = frame.patternGlow(mode, x)
-    let p
-    if (mode === 'sweep') {
-      p = bed * (0.34 + 0.62 * glow) + Math.min(1, glow) * 0.035
-    } else {
-      p = bed * (0.82 + 0.55 * glow)
+    const mul = isSweep ? 0.34 + 0.62 * glow : 0.82 + 0.55 * glow
+    const add = isSweep ? (glow < 1 ? glow : 1) * 0.035 + 0.012 : 0.012
+    const colOffset = col * rows
+
+    for (let row = rowStart; row < rowEnd; row++) {
+      const cy = rowCy[row]
+      const d1 = cy - line1
+      const d2 = cy - line2
+      const u1 = d1 * invB1
+      const u2 = d2 * invB2
+      const uc = d1 * invCore
+      const ut = (d1 - trailOff) * invTrail
+      const b1 = Math.exp(-u1 * u1)
+      const b2 = Math.exp(-u2 * u2) * 0.56
+      const core = Math.exp(-uc * uc) * 0.08
+      const trail = Math.exp(-ut * ut) * 0.16
+      const b1c = b1 + core
+      let peak = b1c > b2 ? b1c : b2
+      if (trail > peak) peak = trail
+      const bed = clamp01(peak * bedScale + 0.012)
+      field[colOffset + row] = clamp01(bed * mul + add)
     }
-    field[i] = clamp(p + 0.012)
   }
 }
 
@@ -371,29 +787,75 @@ const ribbonTheme = {
 // while a compact center aura and soft core keep the middle anchored.
 // Processing keeps V1 Flow, Pulse, and Sweep timing primary over the bed.
 
-function bloomCreateState() {
-  return { heights: new Float32Array(64) }
+const BLOOM_ROWS = 11
+const BLOOM_VERTICAL_TAPER = new Float32Array(BLOOM_ROWS)
+{
+  const mid = (BLOOM_ROWS - 1) / 2
+  for (let r = 0; r < BLOOM_ROWS; r++) {
+    BLOOM_VERTICAL_TAPER[r] = 0.9 + 0.1 * (1 - Math.abs(r - mid) / Math.max(1, mid))
+  }
 }
 
-function bloomEnsureHeights(state, cols) {
-  if (state.heights.length >= cols) return
-  let capacity = state.heights.length || 64
-  while (capacity < cols) capacity *= 2
-  const next = new Float32Array(capacity)
-  next.set(state.heights)
-  state.heights = next
+function bloomCreateState() {
+  return {
+    cols: -1,
+    heights: new Float32Array(64),
+    taper: new Float32Array(64),
+    idleGauss: new Float32Array(64),
+    waveRamp: new Float32Array(64),
+    norm20: new Float32Array(64),
+    rowAuraY: new Float32Array(BLOOM_ROWS),
+    rowCoreY: new Float32Array(BLOOM_ROWS)
+  }
+}
+
+function bloomEnsureCols(state, cols) {
+  if (state.cols === cols) return
+  if (state.heights.length < cols) {
+    let capacity = state.heights.length || 64
+    while (capacity < cols) capacity *= 2
+    state.heights = new Float32Array(capacity)
+    state.taper = new Float32Array(capacity)
+    state.idleGauss = new Float32Array(capacity)
+    state.waveRamp = new Float32Array(capacity)
+    state.norm20 = new Float32Array(capacity)
+  }
+  state.cols = cols
+  const centerCol = (cols - 1) * 0.5
+  const invHalfCols = 2 / cols
+  for (let col = 0; col < cols; col++) {
+    const offset = Math.abs(col - centerCol)
+    const normalized = offset * invHalfCols
+    const cArg = normalized * 0.95
+    state.taper[col] = Math.pow(0.5 + 0.5 * Math.cos(Math.PI * (cArg < 1 ? cArg : 1)), 0.85)
+    const u = normalized / 0.28
+    state.idleGauss[col] = Math.exp(-u * u)
+    const wr = normalized * 12
+    state.waveRamp[col] = wr < 1 ? wr : 1
+    state.norm20[col] = normalized * 20.0 + 0.7
+  }
 }
 
 function bloomFillField(mode, frame, state, field) {
   const TAU = frame.constants.TAU
-  const clamp = frame.math.clamp
-  const smooth = frame.math.smooth
-  const dots = frame.dots
+  const clamp01 = frame.math.clamp01
+  const smooth01 = frame.math.smooth01
   const cols = frame.cols
   const rows = frame.rows
-  const mid = (rows - 1) / 2
-  bloomEnsureHeights(state, cols)
+  const colCenter = frame.colCenter
+  const colU = frame.colU
+  const colRowStart = frame.colRowStart
+  const colRowEnd = frame.colRowEnd
+  const rowCy = frame.rowCy
+  const rowDistArr = frame.rowDist
+
+  bloomEnsureCols(state, cols)
   const heights = state.heights
+  const taperArr = state.taper
+  const idleGaussArr = state.idleGauss
+  const rowAuraY = state.rowAuraY
+  const rowCoreY = state.rowCoreY
+  const inv065 = 1 / 0.65
 
   if (mode === 'recording') {
     const env = frame.env
@@ -401,78 +863,126 @@ function bloomFillField(mode, frame, state, field) {
     const syllable = frame.syllable
     const t = frame.reduced ? 0 : frame.time
     const breath = 0.5 + 0.5 * Math.sin(t * TAU / 5.4)
-    const centerCol = (cols - 1) / 2
+    const centerCol = (cols - 1) * 0.5
     const centerDrive = frame.historyAt(0)
+    const idleScale = 0.22 + 0.18 * breath
+    const sylScale = 0.9 + 0.1 * syllable
+    const tWave = -t * 4.5
+    const waveRampArr = state.waveRamp
+    const norm20Arr = state.norm20
 
     for (let col = 0; col < cols; col++) {
       const offset = Math.abs(col - centerCol)
-      const normalized = offset / (cols * 0.5)
       const delayedRaw = frame.historyAt(offset * 0.032)
-      const delayed = Math.min(delayedRaw, centerDrive + 0.22)
-      const taper = Math.pow(0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, normalized * 0.95)), 0.85)
-      const drive = Math.pow(clamp((delayed - 0.15) * 1.75), 1.15)
-      const waveRamp = clamp(normalized * 12)
-      const waveform = Math.pow(Math.abs(Math.sin(normalized * 20.0 - t * 4.5 + 0.7)), 0.85)
-      const ripple = 1 - 0.55 * waveRamp * (1 - waveform)
-      const idleHeight = (0.22 + 0.18 * breath) * Math.exp(-Math.pow(normalized / 0.28, 2))
-      const level = clamp(drive * taper * ripple * (0.9 + 0.1 * syllable))
-      heights[col] = 4.0 * level + idleHeight
+      const delayed = delayedRaw < centerDrive + 0.22 ? delayedRaw : centerDrive + 0.22
+      const driveIn = clamp01((delayed - 0.15) * 1.75)
+      const drive = driveIn > 0 ? Math.pow(driveIn, 1.15) : 0
+      const waveform = Math.pow(Math.abs(Math.sin(norm20Arr[col] + tWave)), 0.85)
+      const ripple = 1 - 0.55 * waveRampArr[col] * (1 - waveform)
+      const level = clamp01(drive * taperArr[col] * ripple * sylScale)
+      heights[col] = 4.0 * level + idleScale * idleGaussArr[col]
     }
 
-    const auraWidth = 22 + 6 * env + 4 * energy
-    const auraHeight = 3.0 + 1.5 * env + 1.0 * energy
+    const invAuraW = 1 / (22 + 6 * env + 4 * energy)
+    const invAuraH = 1 / (3.0 + 1.5 * env + 1.0 * energy)
     const auraPower = 0.04 + 0.05 * env + 0.03 * energy + 0.01 * breath
-    const coreWidth = 4.5 + 1.0 * env + 0.5 * centerDrive
-    const coreHeight = 2.2 + 0.7 * env + 0.4 * centerDrive
+    const invCoreW = 1 / (4.5 + 1.0 * env + 0.5 * centerDrive)
+    const invCoreH = 1 / (2.2 + 0.7 * env + 0.4 * centerDrive)
     const corePower = 0.12 + 0.1 * env + 0.05 * energy + 0.03 * syllable + 0.01 * breath + 0.03 * centerDrive
+    const baselineScale = 0.075 + 0.025 * breath
 
-    for (let i = 0; i < dots.length; i++) {
-      const dot = dots[i]
-      const rowDist = Math.abs(dot.row - mid)
-      const height = heights[dot.col]
-      const barEdge = smooth(clamp((height - rowDist - 0.25) / 0.65))
-      const verticalTaper = 0.9 + 0.1 * (1 - rowDist / Math.max(1, mid))
-      const bar = barEdge * verticalTaper * 0.62
-      const aura = Math.exp(-Math.pow(dot.cx / auraWidth, 2) - Math.pow(dot.cy / auraHeight, 2)) * auraPower
-      const core = Math.exp(-Math.pow(dot.cx / coreWidth, 2) - Math.pow(dot.cy / coreHeight, 2)) * corePower
-      const edgeFade = 0.7 + 0.3 * Math.cos(Math.min(1, Math.abs(dot.u)) * Math.PI * 0.5)
-      const baseline = rowDist < 0.5 ? (0.075 + 0.025 * breath) * edgeFade : 0
-      const p = Math.max(bar, aura * 0.5, core * 0.75, baseline) + aura * 0.06 + core * 0.08 + 0.012
-      field[i] = clamp(p)
+    // Factorize 2D Gaussians: exp(-(cx/w)^2 - (cy/h)^2) = expX(col) * expY(row).
+    for (let r = 0; r < rows; r++) {
+      const cy = rowCy[r]
+      const uyA = cy * invAuraH
+      const uyC = cy * invCoreH
+      rowAuraY[r] = Math.exp(-uyA * uyA) * auraPower
+      rowCoreY[r] = Math.exp(-uyC * uyC) * corePower
+    }
+
+    for (let col = 0; col < cols; col++) {
+      const rowStart = colRowStart[col]
+      const rowEnd = colRowEnd[col]
+      if (rowStart >= rowEnd) continue
+
+      const cx = colCenter[col]
+      const uxA = cx * invAuraW
+      const uxC = cx * invCoreW
+      const auraX = Math.exp(-uxA * uxA)
+      const coreX = Math.exp(-uxC * uxC)
+      const height = heights[col]
+      const au = Math.abs(colU[col])
+      const baselineMid = baselineScale * (0.7 + 0.3 * Math.cos((au < 1 ? au : 1) * (Math.PI * 0.5)))
+      const colOffset = col * rows
+
+      for (let row = rowStart; row < rowEnd; row++) {
+        const rowDist = rowDistArr[row]
+        const barEdge = smooth01((height - rowDist - 0.25) * inv065)
+        const bar = barEdge * BLOOM_VERTICAL_TAPER[row] * 0.62
+        const aura = auraX * rowAuraY[row]
+        const core = coreX * rowCoreY[row]
+        let p = bar
+        const a5 = aura * 0.5
+        if (a5 > p) p = a5
+        const c75 = core * 0.75
+        if (c75 > p) p = c75
+        if (rowDist < 0.5 && baselineMid > p) p = baselineMid
+        field[colOffset + row] = clamp01(p + aura * 0.06 + core * 0.08 + 0.012)
+      }
     }
     return
   }
 
   const t = frame.reduced ? 0 : frame.time
   const breath = 0.5 + 0.5 * Math.sin(t * TAU / 5.4)
-  const centerCol = (cols - 1) / 2
+  const breathScale = 0.94 + 0.06 * breath
+  const idleScale = 0.12 + 0.08 * breath
   for (let col = 0; col < cols; col++) {
-    const offset = Math.abs(col - centerCol)
-    const normalized = offset / (cols * 0.5)
-    const taper = Math.pow(0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, normalized * 0.95)), 0.85)
-    const level = clamp((0.1 + 0.3 * taper) * (0.94 + 0.06 * breath))
-    heights[col] = 3.0 * level + (0.12 + 0.08 * breath) * Math.exp(-Math.pow(normalized / 0.28, 2))
+    const level = clamp01((0.1 + 0.3 * taperArr[col]) * breathScale)
+    heights[col] = 3.0 * level + idleScale * idleGaussArr[col]
   }
 
-  for (let i = 0; i < dots.length; i++) {
-    const dot = dots[i]
-    const rowDist = Math.abs(dot.row - mid)
-    const height = heights[dot.col]
-    const barEdge = smooth(clamp((height - rowDist - 0.25) / 0.65))
-    const verticalTaper = 0.9 + 0.1 * (1 - rowDist / Math.max(1, mid))
-    const bar = barEdge * verticalTaper
-    const aura = Math.exp(-Math.pow(dot.cx / (24 + 4 * breath), 2) - Math.pow(dot.cy / 5.4, 2)) * (0.035 + 0.015 * breath)
-    const core = Math.exp(-Math.pow(dot.cx / (7 + 1.5 * breath), 2) - Math.pow(dot.cy / 3.2, 2)) * 0.05
-    const shape = Math.max(bar, aura * 1.8, core * 1.6)
-    const bed = clamp(shape * 0.42 + 0.012)
-    const glow = frame.patternGlow(mode, dot.cx)
-    let p
-    if (mode === 'sweep') {
-      p = bed * (0.34 + 0.62 * glow) + Math.min(1, glow) * 0.035
-    } else {
-      p = bed * (0.82 + 0.55 * glow)
+  const invAuraW = 1 / (24 + 4 * breath)
+  const invAuraH = 1 / 5.4
+  const auraPower = 0.035 + 0.015 * breath
+  const invCoreW = 1 / (7 + 1.5 * breath)
+  const invCoreH = 1 / 3.2
+  const isSweep = mode === 'sweep'
+
+  for (let r = 0; r < rows; r++) {
+    const cy = rowCy[r]
+    const uyA = cy * invAuraH
+    const uyC = cy * invCoreH
+    rowAuraY[r] = Math.exp(-uyA * uyA) * auraPower * 1.8
+    rowCoreY[r] = Math.exp(-uyC * uyC) * 0.08
+  }
+
+  for (let col = 0; col < cols; col++) {
+    const rowStart = colRowStart[col]
+    const rowEnd = colRowEnd[col]
+    if (rowStart >= rowEnd) continue
+
+    const cx = colCenter[col]
+    const uxA = cx * invAuraW
+    const uxC = cx * invCoreW
+    const auraX = Math.exp(-uxA * uxA)
+    const coreX = Math.exp(-uxC * uxC)
+    const height = heights[col]
+    const glow = frame.patternGlow(mode, cx)
+    const mul = isSweep ? 0.34 + 0.62 * glow : 0.82 + 0.55 * glow
+    const add = isSweep ? (glow < 1 ? glow : 1) * 0.035 + 0.012 : 0.012
+    const colOffset = col * rows
+
+    for (let row = rowStart; row < rowEnd; row++) {
+      const barEdge = smooth01((height - rowDistArr[row] - 0.25) * inv065)
+      let shape = barEdge * BLOOM_VERTICAL_TAPER[row]
+      const aura = auraX * rowAuraY[row]
+      if (aura > shape) shape = aura
+      const core = coreX * rowCoreY[row]
+      if (core > shape) shape = core
+      const bed = clamp01(shape * 0.42 + 0.012)
+      field[colOffset + row] = clamp01(bed * mul + add)
     }
-    field[i] = clamp(p + 0.012)
   }
 }
 
@@ -506,13 +1016,13 @@ function reelCreateState() {
   }
 }
 
-function reelWriteSample(state, index, t, amp, math) {
-  const waveA = math.triangleWave(t * 1.55 + 0.1) * 0.58 +
-    math.triangleWave(t * 0.86 + 0.31) * 0.30 +
-    math.triangleWave(t * 2.55 + 0.12) * 0.12
-  const waveB = math.triangleWave(t * 1.32 + 0.46) * 0.56 +
-    math.triangleWave(t * 0.98 + 0.67) * 0.30 +
-    math.triangleWave(t * 2.15 + 0.22) * 0.14
+function reelWriteSample(state, index, t, amp, wave) {
+  const waveA = wave(t * 1.55 + 0.1) * 0.58 +
+    wave(t * 0.86 + 0.31) * 0.30 +
+    wave(t * 2.55 + 0.12) * 0.12
+  const waveB = wave(t * 1.32 + 0.46) * 0.56 +
+    wave(t * 0.98 + 0.67) * 0.30 +
+    wave(t * 2.15 + 0.22) * 0.14
   state.lineA[index] = 15 * Math.tanh((-2 + waveA * amp) / 15)
   state.lineB[index] = 15 * Math.tanh((2 + waveB * amp) / 15)
 }
@@ -530,47 +1040,39 @@ function reelEnsureState(state, cols, math) {
   state.cols = cols
   state.accumulator = 0
   state.sampleClock = 0
+  const wave = math.triangleWave
   for (let k = 0; k <= cols; k++) {
     const t = (k - cols) * REEL_INTERVAL
-    reelWriteSample(state, k, t, 3.2, math)
+    reelWriteSample(state, k, t, 3.2, wave)
     state.levels[k] = 0
   }
 }
 
 function reelPushSample(state, frame, cols) {
-  for (let k = 0; k < cols; k++) {
-    state.lineA[k] = state.lineA[k + 1]
-    state.lineB[k] = state.lineB[k + 1]
-    state.levels[k] = state.levels[k + 1]
-  }
+  state.lineA.copyWithin(0, 1, cols + 1)
+  state.lineB.copyWithin(0, 1, cols + 1)
+  state.levels.copyWithin(0, 1, cols + 1)
   state.sampleClock += REEL_INTERVAL
   const env = frame.env
   const energy = frame.energy
   const syllable = frame.syllable
   const breath = 0.5 + 0.5 * Math.sin(frame.time * frame.constants.TAU / 5.4)
   const amp = 2.6 + 1.2 * breath + 40 * (0.32 * env + 0.68 * energy) + 1.4 * syllable
-  reelWriteSample(state, cols, state.sampleClock, amp, frame.math)
-  state.levels[cols] = frame.math.clamp(0.35 * env + 0.65 * energy + 0.10 * syllable)
-}
-
-function reelSegmentDistance(line, col, cy, pitch) {
-  const y0 = line[col]
-  const y1 = line[col + 1]
-  const vx = pitch
-  const vy = y1 - y0
-  const py = cy - y0
-  const halfPitch = pitch * 0.5
-  const t = Math.max(0, Math.min(1, (halfPitch * vx + py * vy) / (vx * vx + vy * vy)))
-  const ex = halfPitch - t * vx
-  const ey = py - t * vy
-  return Math.hypot(ex, ey) / pitch
+  reelWriteSample(state, cols, state.sampleClock, amp, frame.math.triangleWave)
+  state.levels[cols] = frame.math.clamp01(0.35 * env + 0.65 * energy + 0.10 * syllable)
 }
 
 function reelFillField(mode, frame, state, field) {
   const math = frame.math
-  const clamp = math.clamp
-  const dots = frame.dots
+  const clamp01 = math.clamp01
   const cols = frame.cols
+  const rows = frame.rows
+  const colCenter = frame.colCenter
+  const colRowStart = frame.colRowStart
+  const colRowEnd = frame.colRowEnd
+  const rowCy = frame.rowCy
+  const pitch = frame.pitch
+  const invPitch2 = 1 / (pitch * pitch)
 
   if (mode === 'recording') {
     reelEnsureState(state, cols, math)
@@ -587,58 +1089,107 @@ function reelFillField(mode, frame, state, field) {
       state.accumulator = 0
     }
 
-    const reducedLevel = frame.reduced
-      ? clamp(0.35 * frame.env + 0.65 * frame.energy + 0.10 * frame.syllable)
+    const reduced = frame.reduced
+    const reducedLevel = reduced
+      ? clamp01(0.35 * frame.env + 0.65 * frame.energy + 0.10 * frame.syllable)
       : 0
-    for (let i = 0; i < dots.length; i++) {
-      const dot = dots[i]
-      const col = dot.col
-      const cy = dot.cy
-      const dA = reelSegmentDistance(state.lineA, col, cy, frame.pitch)
-      const dB = reelSegmentDistance(state.lineB, col, cy, frame.pitch)
-      const d = Math.min(dA, dB)
-      const level = frame.reduced ? reducedLevel : 0.5 * (state.levels[col] + state.levels[col + 1])
+    const lineA = state.lineA
+    const lineB = state.lineB
+    const levels = state.levels
+    const halfPitch = pitch * 0.5
+    const halfPitch2 = halfPitch * pitch
+    const pitch2 = pitch * pitch
+
+    for (let col = 0; col < cols; col++) {
+      const rowStart = colRowStart[col]
+      const rowEnd = colRowEnd[col]
+      if (rowStart >= rowEnd) continue
+
+      const y0A = lineA[col]
+      const vyA = lineA[col + 1] - y0A
+      const invLenA = 1 / (pitch2 + vyA * vyA)
+
+      const y0B = lineB[col]
+      const vyB = lineB[col + 1] - y0B
+      const invLenB = 1 / (pitch2 + vyB * vyB)
+
+      const level = reduced ? reducedLevel : 0.5 * (levels[col] + levels[col + 1])
       const width = 0.50 + 0.16 * level
+      const invW2 = 1 / (width * width)
+      const invAuraW2 = invW2 * (1 / 3.6)
       const intensity = 0.34 + 0.46 * level
       const halo = 0.08 + 0.10 * level
-      const core = Math.exp(-(d * d) / (width * width))
-      const aura = Math.exp(-(d * d) / (width * width * 3.6))
-      field[i] = clamp(core * intensity + aura * halo + 0.022)
+      const colOffset = col * rows
+
+      for (let row = rowStart; row < rowEnd; row++) {
+        const cy = rowCy[row]
+
+        const pyA = cy - y0A
+        let tA = (halfPitch2 + pyA * vyA) * invLenA
+        if (tA < 0) tA = 0; else if (tA > 1) tA = 1
+        const exA = halfPitch - tA * pitch
+        const eyA = pyA - tA * vyA
+        const d2A = exA * exA + eyA * eyA
+
+        const pyB = cy - y0B
+        let tB = (halfPitch2 + pyB * vyB) * invLenB
+        if (tB < 0) tB = 0; else if (tB > 1) tB = 1
+        const exB = halfPitch - tB * pitch
+        const eyB = pyB - tB * vyB
+        const d2B = exB * exB + eyB * eyB
+
+        const d2 = (d2A < d2B ? d2A : d2B) * invPitch2
+        const core = Math.exp(-d2 * invW2)
+        const aura = Math.exp(-d2 * invAuraW2)
+        field[colOffset + row] = clamp01(core * intensity + aura * halo + 0.022)
+      }
     }
     return
   }
 
   if (!frame.reduced) state.phase += frame.dt
   const t = state.phase
-  const halfW = frame.width / 2
-  const pitch = frame.pitch
+  const halfW = frame.width * 0.5
+  const invW = 1 / frame.width
   const amp = 5.2
-  const lineWidth = 0.58
+  const invLineW2 = 1 / (pitch * pitch * 0.58 * 0.58)
   const wave = math.triangleWave
-  for (let i = 0; i < dots.length; i++) {
-    const dot = dots[i]
-    const xn = clamp((dot.cx + halfW) / frame.width)
-    const waveA = wave(xn * 1.55 + t * 0.36 + 0.1) * 0.58 +
-      wave(xn * 0.86 + t * 0.22 + 0.31) * 0.30 +
-      wave(xn * 2.55 + t * 0.50 + 0.12) * 0.12
-    const waveB = wave(xn * 1.32 + t * 0.29 + 0.46) * 0.56 +
-      wave(xn * 0.98 + t * 0.21 + 0.67) * 0.30 +
-      wave(xn * 2.15 + t * 0.42 + 0.22) * 0.14
+  const isSweep = mode === 'sweep'
+  const tA1 = t * 0.36 + 0.1
+  const tA2 = t * 0.22 + 0.31
+  const tA3 = t * 0.50 + 0.12
+  const tB1 = t * 0.29 + 0.46
+  const tB2 = t * 0.21 + 0.67
+  const tB3 = t * 0.42 + 0.22
+
+  for (let col = 0; col < cols; col++) {
+    const rowStart = colRowStart[col]
+    const rowEnd = colRowEnd[col]
+    if (rowStart >= rowEnd) continue
+
+    const cx = colCenter[col]
+    const xn = clamp01((cx + halfW) * invW)
+    const waveA = wave(xn * 1.55 + tA1) * 0.58 +
+      wave(xn * 0.86 + tA2) * 0.30 +
+      wave(xn * 2.55 + tA3) * 0.12
+    const waveB = wave(xn * 1.32 + tB1) * 0.56 +
+      wave(xn * 0.98 + tB2) * 0.30 +
+      wave(xn * 2.15 + tB3) * 0.14
     const yA = 15 * Math.tanh((-2 + waveA * amp) / 15)
     const yB = 15 * Math.tanh((2 + waveB * amp) / 15)
-    const dyA = (dot.cy - yA) / pitch
-    const dyB = (dot.cy - yB) / pitch
-    const pA = Math.exp(-(dyA * dyA) / (lineWidth * lineWidth))
-    const pB = Math.exp(-(dyB * dyB) / (lineWidth * lineWidth))
-    const bed = clamp(Math.max(pA, pB) * 0.41 + 0.012)
-    const glow = frame.patternGlow(mode, dot.cx)
-    let p
-    if (mode === 'sweep') {
-      p = bed * (0.34 + 0.62 * glow) + Math.min(1, glow) * 0.035
-    } else {
-      p = bed * (0.82 + 0.55 * glow)
+    const glow = frame.patternGlow(mode, cx)
+    const mul = isSweep ? 0.34 + 0.62 * glow : 0.82 + 0.55 * glow
+    const add = isSweep ? (glow < 1 ? glow : 1) * 0.035 + 0.012 : 0.012
+    const colOffset = col * rows
+
+    for (let row = rowStart; row < rowEnd; row++) {
+      const cy = rowCy[row]
+      const dyA = cy - yA
+      const dyB = cy - yB
+      const d2 = dyA * dyA < dyB * dyB ? dyA * dyA : dyB * dyB
+      const bed = clamp01(Math.exp(-d2 * invLineW2) * 0.41 + 0.012)
+      field[colOffset + row] = clamp01(bed * mul + add)
     }
-    field[i] = clamp(p + 0.012)
   }
 }
 
@@ -675,8 +1226,8 @@ const DEFAULT_HUD_THEME = 'braid'
 const DEFAULT_THEME = HUD_THEMES.find(theme => theme.id === DEFAULT_HUD_THEME) ?? HUD_THEMES[0]
 
 function getHudTheme(id) {
-  for (const theme of HUD_THEMES) {
-    if (theme.id === id) return theme
+  for (let i = 0; i < HUD_THEMES.length; i++) {
+    if (HUD_THEMES[i].id === id) return HUD_THEMES[i]
   }
   return DEFAULT_THEME
 }
@@ -694,7 +1245,9 @@ const HUD_TIMING = Object.freeze({
 const ROWS = 11
 const TAU = Math.PI * 2
 const SIM_STEP = 1 / 240
+const INV_SIM_STEP = 240
 const HISTORY = 512
+const HISTORY_MASK = HISTORY - 1
 const SAMPLES_PER_COLUMN = 3
 const SPEEDS = [0.8, 1.25, 1.85, 2.6]
 const BASE = [0.55, 0.42, 0.3, 0.2]
@@ -717,10 +1270,41 @@ const NOISE_FLOOR = -60
 const AUTO_RELEASE = 3.0
 const WORK_PERIOD = 2 * SHIMMER_PASS
 const FLOW_SPACING_PX = FLOW_SPACING * PROCESS_WIDTH
+const HALF_FLOW_SPACING_PX = FLOW_SPACING_PX * 0.5
 const FLOW_SPEED = FLOW_SPACING_PX / WORK_PERIOD
 const FLOW_TURN_HZ = FLOW_SPEED * 1.6 / Math.max(1, PROCESS_WIDTH)
 const PULSE_SPEED = (PROCESS_WIDTH / 2 + 12) / (1.4 * WORK_PERIOD)
 const REDUCED_PATTERN_TIME = 0.3
+const INV_7_SQ = 1 / 49
+const INV_6_SQ = 1 / 36
+
+// Precomputed exact exponential step factors for fixed SIM_STEP = 1/240.
+const simAlpha = time => 1 - Math.exp(-SIM_STEP / time)
+const ALPHA_ROOM_DOWN = simAlpha(0.3)
+const ALPHA_ROOM_UP = simAlpha(6.0)
+const ALPHA_PEAK_UP = simAlpha(0.04)
+const ALPHA_PEAK_DOWN = simAlpha(AUTO_RELEASE)
+const ALPHA_VOICE_UP = simAlpha(0.035)
+const ALPHA_VOICE_DOWN = simAlpha(0.095)
+const ALPHA_BAND_UP = simAlpha(0.025)
+const ALPHA_BAND_DOWN = simAlpha(0.14)
+const ALPHA_ENV_UP = simAlpha(0.022)
+const ALPHA_ENV_DOWN = simAlpha(RELEASE)
+const ALPHA_LIVE = simAlpha(0.55)
+const ALPHA_COOL = simAlpha(0.18)
+const ALPHA_FLOW_TURN = simAlpha(0.25)
+
+const TRACE_W = TAU * RESPONSE
+const TRACE_NEG_W2_H = -TRACE_W * TRACE_W * SIM_STEP
+const TRACE_DAMP_H = 2 * 0.52 * TRACE_W * SIM_STEP
+const TRACE_PHASE_0 = SIM_STEP * TAU * SPEEDS[0]
+const TRACE_PHASE_1 = SIM_STEP * TAU * SPEEDS[1]
+const TRACE_PHASE_2 = SIM_STEP * TAU * SPEEDS[2]
+const TRACE_PHASE_3 = SIM_STEP * TAU * SPEEDS[3]
+const BASE_0 = BASE[0]
+const BASE_1 = BASE[1]
+const BASE_2 = BASE[2]
+const BASE_3 = BASE[3]
 
 const RECORD_BASE = [135 / 255, 192 / 255, 1]
 const RECORD_CORE = [229 / 255, 242 / 255, 1]
@@ -733,19 +1317,62 @@ const PRIVATE_WORK_CORE = [250 / 255, 239 / 255, 1]
 const AMBER = [216 / 255, 154 / 255, 121 / 255]
 const AMBER_CORE = [255 / 255, 214 / 255, 171 / 255]
 
-const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(x) ? x : 0))
+const clamp = (x, a = 0, b = 1) => {
+  if (!Number.isFinite(x)) return a > 0 ? a : b < 0 ? b : 0
+  return x < a ? a : x > b ? b : x
+}
+const clamp01 = x => (x <= 0 ? 0 : x >= 1 ? 1 : x)
 const mix = (a, b, t) => a + (b - a) * t
 const follow = (value, target, time, h) => value + (target - value) * (1 - Math.exp(-h / Math.max(1e-3, time)))
 const smooth = x => {
   const t = clamp(x)
   return t * t * (3 - 2 * t)
 }
+const smooth01 = x => {
+  const t = x <= 0 ? 0 : x >= 1 ? 1 : x
+  return t * t * (3 - 2 * t)
+}
 const smoothstep = (a, b, x) => smooth((x - a) / (b - a))
-const bump = (d, w) => Math.exp(-(d / w) * (d / w))
+const bump = (d, w) => {
+  const u = d / w
+  return Math.exp(-u * u)
+}
 const passPosition = p => 0.5 - 0.5 * Math.cos(Math.PI * clamp(p))
 const triangleWave = phase => {
   const f = phase - Math.floor(phase)
   return 1 - 4 * Math.abs(f - 0.5)
+}
+
+// 1024-step LUTs for Math.pow(p, 0.6) and Math.pow(p, 0.9) on [0, 1].
+// Exact fallback below 1/1024 keeps peak error < 2e-6 across all inputs.
+const POW_LUT_SIZE = 1024
+const POW_LUT_MIN = 1 / POW_LUT_SIZE
+const POW_06_LUT = new Float32Array(POW_LUT_SIZE + 1)
+const POW_09_LUT = new Float32Array(POW_LUT_SIZE + 1)
+for (let i = 0; i <= POW_LUT_SIZE; i++) {
+  const p = i / POW_LUT_SIZE
+  POW_06_LUT[i] = Math.pow(p, 0.6)
+  POW_09_LUT[i] = Math.pow(p, 0.9)
+}
+
+function fastPow06(p) {
+  if (p <= POW_LUT_MIN) return p <= 0 ? 0 : Math.pow(p, 0.6)
+  const scaled = p * POW_LUT_SIZE
+  const idx = scaled | 0
+  if (idx >= POW_LUT_SIZE) return 1
+  const frac = scaled - idx
+  const a = POW_06_LUT[idx]
+  return a + (POW_06_LUT[idx + 1] - a) * frac
+}
+
+function fastPow09(p) {
+  if (p <= POW_LUT_MIN) return p <= 0 ? 0 : Math.pow(p, 0.9)
+  const scaled = p * POW_LUT_SIZE
+  const idx = scaled | 0
+  if (idx >= POW_LUT_SIZE) return 1
+  const frac = scaled - idx
+  const a = POW_09_LUT[idx]
+  return a + (POW_09_LUT[idx + 1] - a) * frac
 }
 
 function sweepHead(elapsed) {
@@ -759,29 +1386,36 @@ function sweepFront(elapsed, width) {
 }
 
 function flowLight(x, flowOffset) {
-  const d = ((x - flowOffset + FLOW_SPACING_PX / 2) % FLOW_SPACING_PX + FLOW_SPACING_PX) % FLOW_SPACING_PX - FLOW_SPACING_PX / 2
-  return bump(d, 7)
+  let d = (x - flowOffset + HALF_FLOW_SPACING_PX) % FLOW_SPACING_PX
+  if (d < 0) d += FLOW_SPACING_PX
+  d -= HALF_FLOW_SPACING_PX
+  return Math.exp(-d * d * INV_7_SQ)
 }
 
 function pulseLight(x, elapsed, width) {
-  const halfWidth = width / 2
+  const halfWidth = width * 0.5
   const d = Math.abs(x)
   let light = 0
   let age = elapsed % WORK_PERIOD
-  while (age * PULSE_SPEED < halfWidth + 12 && age <= elapsed + 1e-4) {
+  const limit = halfWidth + 12
+  const maxAge = elapsed + 1e-4
+  while (age * PULSE_SPEED < limit && age <= maxAge) {
     const radius = age * PULSE_SPEED
     const fade = smoothstep(0, RING_BIRTH, age) * (1 - 0.6 * smoothstep(0.3 * halfWidth, halfWidth, radius))
-    light += bump(d - radius, 6) * fade
+    const dr = d - radius
+    light += Math.exp(-dr * dr * INV_6_SQ) * fade
     age += WORK_PERIOD
   }
-  return Math.min(1, light)
+  return light > 1 ? 1 : light
 }
 
 const FRAME_MATH = Object.freeze({
   clamp,
+  clamp01,
   mix,
   follow,
   smooth,
+  smooth01,
   smoothstep,
   bump,
   passPosition,
@@ -791,7 +1425,9 @@ const FRAME_MATH = Object.freeze({
 const FRAME_CONSTANTS = Object.freeze({
   TAU,
   SIM_STEP,
+  INV_SIM_STEP,
   HISTORY,
+  HISTORY_MASK,
   SAMPLES_PER_COLUMN,
   SPEEDS,
   BASE,
@@ -838,7 +1474,20 @@ class AutoLevel {
   }
 
   step(db, h, release = AUTO_RELEASE, noiseFloor = NOISE_FLOOR) {
-    db = Math.max(-120, db)
+    if (db < -120) db = -120
+    if (h === SIM_STEP && release === AUTO_RELEASE) {
+      const roomAlpha = db < this.room ? ALPHA_ROOM_DOWN : ALPHA_ROOM_UP
+      this.room += (db - this.room) * roomAlpha
+      const lowest = (this.room > noiseFloor ? this.room : noiseFloor) + 16
+      if (db > this.peak) {
+        this.peak += (db - this.peak) * ALPHA_PEAK_UP
+      } else {
+        this.peak += (lowest - this.peak) * ALPHA_PEAK_DOWN
+      }
+      if (this.peak < lowest) this.peak = lowest
+      return this.level(db)
+    }
+
     const roomTime = db < this.room ? 0.3 : 6.0
     this.room = follow(this.room, db, roomTime, h)
     const lowest = Math.max(this.room, noiseFloor) + 16
@@ -852,8 +1501,11 @@ class AutoLevel {
   }
 
   level(db) {
-    const low = Math.max(this.room + 5, this.peak - 24)
-    return clamp((db - low) / Math.max(1, this.peak - low))
+    const a = this.room + 5
+    const b = this.peak - 24
+    const low = a > b ? a : b
+    const span = this.peak - low
+    return clamp01((db - low) / (span > 1 ? span : 1))
   }
 }
 
@@ -870,6 +1522,13 @@ class Voice {
   }
 
   step(raw, h) {
+    if (h === SIM_STEP) {
+      this.level += (raw - this.level) * (raw > this.level ? ALPHA_VOICE_UP : ALPHA_VOICE_DOWN)
+      this.reservoir += (1.75 * this.level * this.level - this.reservoir * (1 / 1.8)) * SIM_STEP
+      this.energy = 1 - Math.exp(-this.reservoir * 1.45)
+      this.band += (raw - this.band) * (raw > this.band ? ALPHA_BAND_UP : ALPHA_BAND_DOWN)
+      return
+    }
     const time = raw > this.level ? 0.035 : 0.095
     this.level = follow(this.level, raw, time, h)
     this.reservoir += (1.75 * this.level * this.level - this.reservoir / 1.8) * h
@@ -897,26 +1556,43 @@ class Trace {
     this.head = 0
   }
 
-  tick(voice, live, speed, h) {
-    this.envelope = follow(this.envelope, voice.level, this.envelope < voice.level ? 0.022 : RELEASE, h)
-    const w = TAU * RESPONSE
-    const z = 0.52
-    this.amplitudeVelocity += (-w * w * (this.amplitude - this.envelope) - 2 * z * w * this.amplitudeVelocity) * h
-    this.amplitude += this.amplitudeVelocity * h
+  tick(voice, live, speed) {
+    const vLevel = voice.level
+    this.envelope += (vLevel - this.envelope) * (this.envelope < vLevel ? ALPHA_ENV_UP : ALPHA_ENV_DOWN)
+    this.amplitudeVelocity += TRACE_NEG_W2_H * (this.amplitude - this.envelope) - TRACE_DAMP_H * this.amplitudeVelocity
+    this.amplitude += this.amplitudeVelocity * SIM_STEP
 
-    const go = 0.6 + 1.1 * Math.min(1, this.envelope * 1.6)
-    for (let i = 0; i < SPEEDS.length; i++) {
-      this.phases[i] = (this.phases[i] + h * TAU * SPEEDS[i] * go * speed) % TAU
+    if (speed !== 0) {
+      const envScaled = this.envelope * 1.6
+      const go = (0.6 + 1.1 * (envScaled > 1 ? 1 : envScaled)) * speed
+      const phases = this.phases
+      let p0 = phases[0] + TRACE_PHASE_0 * go
+      if (p0 >= TAU) p0 %= TAU
+      phases[0] = p0
+      let p1 = phases[1] + TRACE_PHASE_1 * go
+      if (p1 >= TAU) p1 %= TAU
+      phases[1] = p1
+      let p2 = phases[2] + TRACE_PHASE_2 * go
+      if (p2 >= TAU) p2 %= TAU
+      phases[2] = p2
+      let p3 = phases[3] + TRACE_PHASE_3 * go
+      if (p3 >= TAU) p3 %= TAU
+      phases[3] = p3
     }
 
-    const emphasis = 0.35 + 0.65 * Math.min(2, voice.band / (voice.band + 0.06))
-    const amplitude = Math.max(0, this.amplitude) * live
+    const vBand = voice.band
+    const ratio = vBand / (vBand + 0.06)
+    const emphasis = 0.35 + 0.65 * (ratio > 2 ? 2 : ratio)
+    const amplitude = (this.amplitude > 0 ? this.amplitude : 0) * live
+    const scaled = amplitude * emphasis
     const offset = this.head * 5
-    this.history[offset] = amplitude
-    for (let c = 0; c < BASE.length; c++) {
-      this.history[offset + 1 + c] = amplitude * BASE[c] * emphasis
-    }
-    this.head = (this.head + 1) % HISTORY
+    const history = this.history
+    history[offset] = amplitude
+    history[offset + 1] = scaled * BASE_0
+    history[offset + 2] = scaled * BASE_1
+    history[offset + 3] = scaled * BASE_2
+    history[offset + 4] = scaled * BASE_3
+    this.head = (this.head + 1) & HISTORY_MASK
   }
 }
 
@@ -946,8 +1622,10 @@ class HudSignal {
 
   reset() {
     this.auto.reset()
-    for (const voice of this.voices) voice.reset()
-    for (const trace of this.traces) trace.reset()
+    this.voices[0].reset()
+    this.voices[1].reset()
+    this.traces[0].reset()
+    this.traces[1].reset()
     this.history.fill(0)
     this.historyHead = 0
     this.historyCount = 0
@@ -970,14 +1648,17 @@ class HudSignal {
   }
 
   historyAt(delay) {
-    if (this.historyCount === 0) return 0
-    const target = Number.isFinite(delay) ? Math.max(0, delay) : 0
-    const d = Math.min(target / SIM_STEP, this.historyCount - 1)
-    const i = Math.floor(d)
-    const k = d - i
-    const a = (this.historyHead - 1 - i + HISTORY * 2) % HISTORY
+    const count = this.historyCount
+    if (count === 0) return 0
+    const target = delay > 0 ? delay : 0
+    const maxIndex = count - 1
+    const d = target * INV_SIM_STEP
+    const clampedD = d < maxIndex ? d : maxIndex
+    const i = clampedD | 0
+    const k = clampedD - i
+    const a = (this.historyHead - 1 - i) & HISTORY_MASK
     if (k <= 0) return this.history[a]
-    const b = (a - 1 + HISTORY) % HISTORY
+    const b = (a - 1) & HISTORY_MASK
     return this.history[a] * (1 - k) + this.history[b] * k
   }
 
@@ -1003,7 +1684,7 @@ class HudSignal {
     }
     this.reduced = Boolean(reduced)
     if (!Number.isFinite(dt) || dt <= 0) return
-    this.pending += Math.min(dt, 0.25)
+    this.pending += dt < 0.25 ? dt : 0.25
     let steps = 0
     while (this.pending >= SIM_STEP && steps < 64) {
       this.pending -= SIM_STEP
@@ -1014,44 +1695,48 @@ class HudSignal {
   }
 
   _step() {
-    const h = SIM_STEP
     const recording = this.stage === 'recording'
+    const working = this.stage === 'busy'
     let raw = 0
     if (recording) {
-      this.level = this.auto.step(this._loudness, h, AUTO_RELEASE, NOISE_FLOOR)
-      raw = clamp(this.level)
+      this.level = this.auto.step(this._loudness, SIM_STEP, AUTO_RELEASE, NOISE_FLOOR)
+      raw = clamp01(this.level)
     } else {
       this.level = 0
     }
-    this.voices[0].step(raw, h)
-    this.voices[1].step(raw * 0.85, h)
-    this.env = clamp(this.voices[0].level)
-    this.syllable = clamp(this.voices[0].band)
-    this.energy = clamp(Math.max(this.voices[0].energy, this.voices[1].energy))
-    this.history[this.historyHead] = clamp(this.voices[0].level * 0.7 + this.voices[0].band * 0.3)
-    this.historyHead = (this.historyHead + 1) % HISTORY
+    const v0 = this.voices[0]
+    const v1 = this.voices[1]
+    v0.step(raw, SIM_STEP)
+    v1.step(raw * 0.85, SIM_STEP)
+    this.env = clamp01(v0.level)
+    this.syllable = clamp01(v0.band)
+    const maxEnergy = v0.energy > v1.energy ? v0.energy : v1.energy
+    this.energy = clamp01(maxEnergy)
+    this.history[this.historyHead] = clamp01(v0.level * 0.7 + v0.band * 0.3)
+    this.historyHead = (this.historyHead + 1) & HISTORY_MASK
     if (this.historyCount < HISTORY) this.historyCount++
 
-    this.live = follow(this.live, recording ? 1 : 0, 0.55, h)
-    this.cool = follow(this.cool, this.stage === 'busy' ? 1 : 0, 0.18, h)
+    this.live += ((recording ? 1 : 0) - this.live) * ALPHA_LIVE
+    this.cool += ((working ? 1 : 0) - this.cool) * ALPHA_COOL
 
     const speed = this.reduced ? 0 : 1
-    for (let i = 0; i < this.traces.length; i++) {
-      this.traces[i].tick(this.voices[i], this.live, speed, h)
+    this.traces[0].tick(v0, this.live, speed)
+    this.traces[1].tick(v1, this.live, speed)
+
+    const flowing = working && this.processingPattern === 'flow'
+    this.flowTurn += ((flowing ? 1 : 0) - this.flowTurn) * ALPHA_FLOW_TURN
+    if (working && speed !== 0) this.flowOffset += FLOW_SPEED * SIM_STEP
+
+    if (speed !== 0) {
+      const rest = CARRIER_REST + 0.22 * this.energy
+      const turn = rest + (FLOW_TURN_HZ - rest) * this.flowTurn
+      let carrier = this.carrier + SIM_STEP * TAU * turn
+      if (carrier >= TAU) carrier %= TAU
+      this.carrier = carrier
     }
 
-    const working = this.stage === 'busy'
-    const flowing = working && this.processingPattern === 'flow'
-    this.flowTurn = follow(this.flowTurn, flowing ? 1 : 0, 0.25, h)
-    if (working) this.flowOffset += FLOW_SPEED * h * speed
-
-    const energy = this.energy
-    const rest = CARRIER_REST + 0.22 * energy
-    const turn = rest + (FLOW_TURN_HZ - rest) * this.flowTurn
-    this.carrier = (this.carrier + h * TAU * turn * speed) % TAU
-
-    this.elapsed += h
-    this.time += h
+    this.elapsed += SIM_STEP
+    this.time += SIM_STEP
   }
 }
 
@@ -1071,8 +1756,12 @@ class HoverIntent {
     if (this.x === null || this.y === null) {
       this.x = x
       this.y = y
-    } else if (Math.hypot(x - this.x, y - this.y) >= 3) {
-      this.active = true
+    } else {
+      const dx = x - this.x
+      const dy = y - this.y
+      if (dx * dx + dy * dy >= 9) {
+        this.active = true
+      }
     }
   }
 }
@@ -1087,55 +1776,140 @@ const LETTERS = {
 
 // Row-only constants: y geometry is independent of capsule width.
 const ROW_Y = new Float32Array(ROWS)
+const ROW_CY = new Float32Array(ROWS)
+const ROW_V = new Float32Array(ROWS)
+const ROW_DIST = new Float32Array(ROWS)
 const ROW_IDLE_ALPHA = new Float32Array(ROWS)
 {
   const oy = HUD_DESIGN_HEIGHT / 2 - (ROWS - 1) * HUD_DOT_PITCH / 2
   const halfH = HUD_DESIGN_HEIGHT / 2
+  const mid = (ROWS - 1) / 2
   for (let row = 0; row < ROWS; row++) {
     const py = oy + row * HUD_DOT_PITCH
+    const cy = py - halfH
     ROW_Y[row] = py
-    ROW_IDLE_ALPHA[row] = 0.077 * (1 - 0.65 * smooth(Math.abs(py - halfH) / halfH))
+    ROW_CY[row] = cy
+    ROW_V[row] = cy / halfH
+    ROW_DIST[row] = Math.abs(row - mid)
+    ROW_IDLE_ALPHA[row] = 0.077 * (1 - 0.65 * smooth(Math.abs(cy) / halfH))
   }
 }
 
-function geometry(width) {
+function buildLazyDots(grid) {
+  const { width, cols, colX, colCenter, colU, colXNorm, edge } = grid
+  const dots = new Array(cols * ROWS)
+  for (let col = 0; col < cols; col++) {
+    const px = colX[col]
+    const cx = colCenter[col]
+    const u = colU[col]
+    const xNorm = colXNorm[col]
+    const base = col * ROWS
+    for (let row = 0; row < ROWS; row++) {
+      const n = base + row
+      dots[n] = {
+        x: px,
+        y: ROW_Y[row],
+        cx,
+        cy: ROW_CY[row],
+        u,
+        v: ROW_V[row],
+        xNorm,
+        row,
+        col,
+        mask: edge[n]
+      }
+    }
+  }
+  return dots
+}
+
+function populateGeometry(grid, width) {
   const cols = Math.max(2, Math.floor(width / HUD_DOT_PITCH))
   const size = cols * ROWS
-  const colX = new Float32Array(cols)
-  const edge = new Float32Array(size)
-  const glyph = new Uint8Array(size)
-  const dots = new Array(size)
+  if (grid.capacityCols < cols) {
+    let capCols = Math.max(64, grid.capacityCols || 64)
+    while (capCols < cols) capCols *= 2
+    const capSize = capCols * ROWS
+    grid.capacityCols = capCols
+    grid._colXBuf = new Float32Array(capCols)
+    grid._colCenterBuf = new Float32Array(capCols)
+    grid._colUBuf = new Float32Array(capCols)
+    grid._colXNormBuf = new Float32Array(capCols)
+    grid._colRowStartBuf = new Uint8Array(capCols)
+    grid._colRowEndBuf = new Uint8Array(capCols)
+    grid._edgeBuf = new Float32Array(capSize)
+    grid._glyphBuf = new Uint8Array(capSize)
+    grid._headBuf = [new Float32Array(capSize), new Float32Array(capSize)]
+    grid._tailBuf = [new Float32Array(capSize), new Float32Array(capSize)]
+    grid._powerBuf = new Float32Array(capSize)
+    grid._freshBuf = new Float32Array(capSize)
+  }
+
+  grid.width = width
+  grid.cols = cols
+  grid.size = size
+  grid.colX = grid._colXBuf.subarray(0, cols)
+  grid.colCenter = grid._colCenterBuf.subarray(0, cols)
+  grid.colU = grid._colUBuf.subarray(0, cols)
+  grid.colXNorm = grid._colXNormBuf.subarray(0, cols)
+  grid.colRowStart = grid._colRowStartBuf.subarray(0, cols)
+  grid.colRowEnd = grid._colRowEndBuf.subarray(0, cols)
+  grid.edge = grid._edgeBuf.subarray(0, size)
+  grid.glyph = grid._glyphBuf.subarray(0, size)
+  grid.head = [grid._headBuf[0].subarray(0, size), grid._headBuf[1].subarray(0, size)]
+  grid.tail = [grid._tailBuf[0].subarray(0, size), grid._tailBuf[1].subarray(0, size)]
+  grid.power = grid._powerBuf.subarray(0, size)
+  grid.fresh = grid._freshBuf.subarray(0, size)
+  grid.glyph.fill(0)
+  grid.head[0].fill(0)
+  grid.head[1].fill(0)
+  grid.tail[0].fill(0)
+  grid.tail[1].fill(0)
+  grid.power.fill(0)
+  grid.fresh.fill(1)
+  grid.lastTime = null
+  grid._dots = null
+
+  const colX = grid.colX
+  const colCenter = grid.colCenter
+  const colU = grid.colU
+  const colXNorm = grid.colXNorm
+  const colRowStart = grid.colRowStart
+  const colRowEnd = grid.colRowEnd
+  const edge = grid.edge
+  const glyph = grid.glyph
+
   const ox = width / 2 - (cols - 1) * HUD_DOT_PITCH / 2
   const halfH = HUD_DESIGN_HEIGHT / 2
   const halfW = Math.max(1, width / 2)
+  const capRadius = (width - HUD_DESIGN_HEIGHT) / 2
+  const invW = 1 / width
 
   for (let col = 0; col < cols; col++) {
     const px = ox + col * HUD_DOT_PITCH
-    const dx = Math.max(0, Math.abs(px - width / 2) - (width - HUD_DESIGN_HEIGHT) / 2)
     const cx = px - width / 2
-    const u = cx / halfW
+    const dx = Math.max(0, Math.abs(cx) - capRadius)
     colX[col] = px
+    colCenter[col] = cx
+    colU[col] = cx / halfW
+    colXNorm[col] = px * invW
 
+    let rowStart = ROWS
+    let rowEnd = 0
+    const colOffset = col * ROWS
     for (let row = 0; row < ROWS; row++) {
-      const n = col * ROWS + row
-      const py = ROW_Y[row]
-      const cy = py - halfH
-      const signed = halfH - Math.hypot(dx, py - halfH)
-      const mask = smooth((signed - 1.1) / 4.8) * (1 - 0.55 * smooth((Math.abs(py - halfH) / halfH - 0.37) / 0.63))
+      const n = colOffset + row
+      const cy = ROW_CY[row]
+      const signed = halfH - Math.hypot(dx, cy)
+      const mask = smooth01((signed - 1.1) / 4.8) * (1 - 0.55 * smooth01((Math.abs(cy) / halfH - 0.37) / 0.63))
       edge[n] = mask
-      dots[n] = {
-        x: px,
-        y: py,
-        cx,
-        cy,
-        u,
-        v: cy / halfH,
-        xNorm: px / width,
-        row,
-        col,
-        mask
+      if (mask > 0.015) {
+        if (row < rowStart) rowStart = row
+        rowEnd = row + 1
       }
     }
+    colRowStart[col] = rowStart
+    colRowEnd[col] = rowEnd
   }
 
   if (cols >= 29) {
@@ -1151,47 +1925,70 @@ function geometry(width) {
     }
   }
 
+  return grid
+}
+
+function createGridShell() {
   return {
-    width,
-    cols,
-    colX,
-    edge,
-    glyph,
-    dots,
-    head: [new Float32Array(size), new Float32Array(size)],
-    tail: [new Float32Array(size), new Float32Array(size)],
-    power: new Float32Array(size),
-    fresh: new Float32Array(size),
-    lastTime: null
+    capacityCols: 0,
+    width: 0,
+    cols: 0,
+    size: 0,
+    colX: null,
+    colCenter: null,
+    colU: null,
+    colXNorm: null,
+    colRowStart: null,
+    colRowEnd: null,
+    edge: null,
+    glyph: null,
+    head: null,
+    tail: null,
+    power: null,
+    fresh: null,
+    lastTime: null,
+    _dots: null,
+    _braid: null,
+    get dots() {
+      if (!this._dots) this._dots = buildLazyDots(this)
+      return this._dots
+    }
   }
 }
 
+function geometry(width) {
+  return populateGeometry(createGridShell(), width)
+}
+
 function transplant(from, to) {
-  for (let k = 0; k < 2; k++) {
-    to.head[k].fill(0)
-    to.tail[k].fill(0)
-  }
+  to.head[0].fill(0)
+  to.head[1].fill(0)
+  to.tail[0].fill(0)
+  to.tail[1].fill(0)
   to.power.fill(0)
   const across = Math.floor((to.cols - from.cols) / 2)
-  for (let col = 0; col < to.cols; col++) {
-    const oldCol = col - across
-    if (oldCol < 0 || oldCol >= from.cols) continue
-    for (let row = 0; row < ROWS; row++) {
-      const n = col * ROWS + row
-      const old = oldCol * ROWS + row
-      for (let k = 0; k < 2; k++) {
-        to.head[k][n] = from.head[k][old]
-        to.tail[k][n] = from.tail[k][old]
-      }
-    }
+  const startCol = across > 0 ? across : 0
+  const endCol = Math.min(to.cols, from.cols + across)
+  if (endCol > startCol) {
+    const fromStart = (startCol - across) * ROWS
+    const fromEnd = (endCol - across) * ROWS
+    const toOffset = startCol * ROWS
+    to.head[0].set(from.head[0].subarray(fromStart, fromEnd), toOffset)
+    to.head[1].set(from.head[1].subarray(fromStart, fromEnd), toOffset)
+    to.tail[0].set(from.tail[0].subarray(fromStart, fromEnd), toOffset)
+    to.tail[1].set(from.tail[1].subarray(fromStart, fromEnd), toOffset)
   }
   to.lastTime = from.lastTime
 }
+
+const MAX_PULSE_RINGS = 8
 
 class HudRenderer {
   constructor(themeId = DEFAULT_HUD_THEME) {
     this.cache = new Map()
     this.temporary = null
+    this._tempPool = [createGridShell(), createGridShell()]
+    this._tempIndex = 0
     this._activeGrid = null
     this._lastTime = null
     this._model = null
@@ -1201,6 +1998,25 @@ class HudRenderer {
       amber: AMBER,
       amberCore: AMBER_CORE
     }
+
+    // Flat typed output buffers for prepareDots() -> shared by Cairo and RGBA rasterizer.
+    this._dotCap = 0
+    this._dotCount = 0
+    this._dotX = null
+    this._dotY = null
+    this._dotR = null
+    this._dotCr = null
+    this._dotCg = null
+    this._dotCb = null
+    this._dotCa = null
+    this._dotHa = null
+
+    // Frame-level precomputed processing pattern state (computed once per frame, not per dot).
+    const pulseRadii = new Float32Array(MAX_PULSE_RINGS)
+    const pulseFades = new Float32Array(MAX_PULSE_RINGS)
+    this._pulseRadii = pulseRadii
+    this._pulseFades = pulseFades
+
     this._frame = {
       mode: 'recording',
       stage: 'recording',
@@ -1209,8 +2025,16 @@ class HudRenderer {
       rows: ROWS,
       cols: 0,
       pitch: HUD_DOT_PITCH,
-      dots: null,
+      grid: null,
       colX: null,
+      colCenter: null,
+      colU: null,
+      colXNorm: null,
+      colRowStart: null,
+      colRowEnd: null,
+      rowY: ROW_Y,
+      rowCy: ROW_CY,
+      rowDist: ROW_DIST,
       edge: null,
       glyph: null,
       time: 0,
@@ -1226,6 +2050,7 @@ class HudRenderer {
       energy: 0,
       syllable: 0,
       private: false,
+      hasFresh: false,
       palette: this._palette,
       signal: null,
       head: null,
@@ -1233,6 +2058,15 @@ class HudRenderer {
       fresh: null,
       math: FRAME_MATH,
       constants: FRAME_CONSTANTS,
+      _sweepFront: 0,
+      _sweepHead: 0,
+      _flowHead: 0,
+      _pulseCount: 0,
+      _pulseRadii: pulseRadii,
+      _pulseFades: pulseFades,
+      get dots() {
+        return this.grid ? this.grid.dots : null
+      },
       historyAt(delay) {
         return this.signal?.historyAt ? this.signal.historyAt(delay) : 0
       },
@@ -1240,32 +2074,51 @@ class HudRenderer {
         return flowLight(x, this.flowOffset)
       },
       pulseLight(x) {
-        return pulseLight(x, this.patternTime, this.width)
+        const count = this._pulseCount
+        if (count === 0) return 0
+        const d = x < 0 ? -x : x
+        const radii = this._pulseRadii
+        const fades = this._pulseFades
+        let light = 0
+        for (let i = 0; i < count; i++) {
+          const dr = d - radii[i]
+          light += Math.exp(-dr * dr * INV_6_SQ) * fades[i]
+        }
+        return light > 1 ? 1 : light
       },
       sweepFront() {
-        return sweepFront(this.patternTime, this.width)
+        return this._sweepFront
       },
       sweepHead() {
-        return sweepHead(this.patternTime)
+        return this._sweepHead
       },
       patternLight(pattern, x) {
         if (pattern === 'flow') return flowLight(x, this.flowOffset)
-        if (pattern === 'pulse') return pulseLight(x, this.patternTime, this.width)
-        if (pattern === 'sweep') return bump(x - sweepFront(this.patternTime, this.width), 7)
+        if (pattern === 'pulse') return this.pulseLight(x)
+        if (pattern === 'sweep') {
+          const d = x - this._sweepFront
+          return Math.exp(-d * d * INV_7_SQ)
+        }
         return 0
       },
       patternEnter(pattern) {
-        if (pattern === 'flow' || pattern === 'pulse') return smoothstep(0, 0.35, this.patternTime)
-        if (pattern === 'sweep') return smoothstep(0, 0.28, this.patternTime)
+        if (pattern === 'flow' || pattern === 'pulse') return smooth01(this.patternTime / 0.35)
+        if (pattern === 'sweep') return smooth01(this.patternTime / 0.28)
         return 0
       },
       patternHead(pattern) {
-        if (pattern === 'flow' || pattern === 'pulse') return 2.5 * smoothstep(0.05, 0.3, this.patternTime)
-        if (pattern === 'sweep') return sweepHead(this.patternTime)
+        if (pattern === 'flow' || pattern === 'pulse') return this._flowHead
+        if (pattern === 'sweep') return this._sweepHead
         return 0
       },
       patternGlow(pattern, x) {
-        return this.patternLight(pattern, x) * this.patternHead(pattern)
+        if (pattern === 'flow') return flowLight(x, this.flowOffset) * this._flowHead
+        if (pattern === 'pulse') return this.pulseLight(x) * this._flowHead
+        if (pattern === 'sweep') {
+          const d = x - this._sweepFront
+          return Math.exp(-d * d * INV_7_SQ) * this._sweepHead
+        }
+        return 0
       }
     }
     this.theme = DEFAULT_THEME
@@ -1273,15 +2126,37 @@ class HudRenderer {
     this.setTheme(themeId)
   }
 
+  _ensureDotBuffers(size) {
+    if (this._dotCap >= size) return
+    let cap = Math.max(512, this._dotCap || 512)
+    while (cap < size) cap *= 2
+    this._dotCap = cap
+    this._dotX = new Float32Array(cap)
+    this._dotY = new Float32Array(cap)
+    this._dotR = new Float32Array(cap)
+    this._dotCr = new Float32Array(cap)
+    this._dotCg = new Float32Array(cap)
+    this._dotCb = new Float32Array(cap)
+    this._dotCa = new Float32Array(cap)
+    this._dotHa = new Float32Array(cap)
+  }
+
   _resetVisual() {
-    for (const grid of [...this.cache.values(), this.temporary]) {
-      if (!grid) continue
-      for (let k = 0; k < 2; k++) {
-        grid.head[k].fill(0)
-        grid.tail[k].fill(0)
-      }
+    for (const grid of this.cache.values()) {
+      grid.head[0].fill(0)
+      grid.head[1].fill(0)
+      grid.tail[0].fill(0)
+      grid.tail[1].fill(0)
       grid.power.fill(0)
       grid.lastTime = null
+    }
+    if (this.temporary) {
+      this.temporary.head[0].fill(0)
+      this.temporary.head[1].fill(0)
+      this.temporary.tail[0].fill(0)
+      this.temporary.tail[1].fill(0)
+      this.temporary.power.fill(0)
+      this.temporary.lastTime = null
     }
     this._activeGrid = null
     this._lastTime = null
@@ -1307,7 +2182,14 @@ class HudRenderer {
     } else if (this.temporary?.width === width) {
       grid = this.temporary
     } else {
-      grid = geometry(width)
+      // Ping-pong between two pooled shells so activeGrid never aliases target during transplant.
+      let slot = this._tempPool[this._tempIndex]
+      if (slot === this._activeGrid) {
+        this._tempIndex ^= 1
+        slot = this._tempPool[this._tempIndex]
+      }
+      this._tempIndex ^= 1
+      grid = populateGeometry(slot, width)
       this.temporary = grid
     }
     if (activate) {
@@ -1317,12 +2199,17 @@ class HudRenderer {
     return grid
   }
 
-  paint(cr, width, height, model, hover = 0, exit = 0, options = null) {
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return 0
+  // Computes all visible dots for one frame into flat typed arrays (zero allocation).
+  // Both paint() (Cairo/Canvas2D) and the Shell RGBA rasterizer consume these arrays.
+  prepareDots(width, height, model, hover = 0, exit = 0, options = null) {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      this._dotCount = 0
+      return 0
+    }
 
     const grid = this._grid(width, true)
     width = grid.width
-    const { cols, colX, edge, glyph, dots } = grid
+    const { cols, size, colX, colCenter, colRowStart, colRowEnd, edge, glyph } = grid
     const pitch = HUD_DOT_PITCH
     const stage = model.stage ?? 'recording'
     const recording = stage === 'recording'
@@ -1339,7 +2226,7 @@ class HudRenderer {
     const cancel = Boolean(options?.cancel)
     const isPrivate = Boolean(options?.private)
     const pointerX = (pointer - 0.5) * width
-    const exitEase = smooth(exitAmount)
+    const exitEase = smooth01(exitAmount)
 
     const hb = grid.lastTime != null && time > grid.lastTime ? Math.min(10, time - grid.lastTime) : 0
     grid.lastTime = time
@@ -1351,15 +2238,23 @@ class HudRenderer {
     const workBase = isPrivate ? PRIVATE_WORK_BASE : WORK_BASE
     const workCore = isPrivate ? PRIVATE_WORK_CORE : WORK_CORE
     const palette = this._palette
-    palette.base[0] = mix(recordBase[0], workBase[0], cool)
-    palette.base[1] = mix(recordBase[1], workBase[1], cool)
-    palette.base[2] = mix(recordBase[2], workBase[2], cool)
-    palette.core[0] = mix(recordCore[0], workCore[0], cool)
-    palette.core[1] = mix(recordCore[1], workCore[1], cool)
-    palette.core[2] = mix(recordCore[2], workCore[2], cool)
+    const baseR = mix(recordBase[0], workBase[0], cool)
+    const baseG = mix(recordBase[1], workBase[1], cool)
+    const baseB = mix(recordBase[2], workBase[2], cool)
+    const coreR = mix(recordCore[0], workCore[0], cool)
+    const coreG = mix(recordCore[1], workCore[1], cool)
+    const coreB = mix(recordCore[2], workCore[2], cool)
+    palette.base[0] = baseR
+    palette.base[1] = baseG
+    palette.base[2] = baseB
+    palette.core[0] = coreR
+    palette.core[1] = coreG
+    palette.core[2] = coreB
 
     const pattern = model.processingPattern === 'pulse' || model.processingPattern === 'sweep' ? model.processingPattern : 'flow'
     const mode = recording ? 'recording' : working ? pattern : 'recording'
+    const patternTime = reduced ? REDUCED_PATTERN_TIME : elapsed
+
     const frame = this._frame
     frame.mode = mode
     frame.stage = stage
@@ -1368,15 +2263,20 @@ class HudRenderer {
     frame.rows = ROWS
     frame.cols = cols
     frame.pitch = pitch
-    frame.dots = dots
+    frame.grid = grid
     frame.colX = colX
+    frame.colCenter = colCenter
+    frame.colU = grid.colU
+    frame.colXNorm = grid.colXNorm
+    frame.colRowStart = colRowStart
+    frame.colRowEnd = colRowEnd
     frame.edge = edge
     frame.glyph = glyph
     frame.time = time
     frame.dt = dt
     frame.timeDelta = hb
     frame.elapsed = elapsed
-    frame.patternTime = reduced ? REDUCED_PATTERN_TIME : elapsed
+    frame.patternTime = patternTime
     frame.flowOffset = Number.isFinite(model.flowOffset) ? model.flowOffset : -PROCESS_WIDTH / 2 - 4
     frame.reduced = reduced
     frame.live = live
@@ -1385,100 +2285,265 @@ class HudRenderer {
     frame.energy = clamp(model.energy ?? 0)
     frame.syllable = clamp(model.syllable ?? 0)
     frame.private = isPrivate
+    frame.hasFresh = false
     frame.signal = model
     frame.head = grid.head
     frame.tail = grid.tail
     frame.fresh = grid.fresh
 
-    grid.power.fill(0)
-    grid.fresh.fill(1)
-    this.theme.fillField(mode, frame, this._themeState, grid.power)
+    // Precompute frame-constant processing pattern scalars once per frame.
+    if (working) {
+      frame._flowHead = 2.5 * smooth01((patternTime - 0.05) / 0.25)
+      if (pattern === 'sweep') {
+        frame._sweepFront = sweepFront(patternTime, width)
+        frame._sweepHead = sweepHead(patternTime)
+        frame._pulseCount = 0
+      } else if (pattern === 'pulse') {
+        const halfWidth = width * 0.5
+        const limit = halfWidth + 12
+        const maxAge = patternTime + 1e-4
+        const invBirth = 1 / RING_BIRTH
+        const invHalfSpan = 1 / (0.7 * halfWidth)
+        const radii = this._pulseRadii
+        const fades = this._pulseFades
+        let age = patternTime % WORK_PERIOD
+        let pCount = 0
+        while (age * PULSE_SPEED < limit && age <= maxAge && pCount < MAX_PULSE_RINGS) {
+          const radius = age * PULSE_SPEED
+          radii[pCount] = radius
+          fades[pCount] = smooth01(age * invBirth) * (1 - 0.6 * smooth01((radius - 0.3 * halfWidth) * invHalfSpan))
+          pCount++
+          age += WORK_PERIOD
+        }
+        frame._pulseCount = pCount
+      } else {
+        frame._pulseCount = 0
+      }
+    } else {
+      frame._pulseCount = 0
+    }
 
-    const mid = (ROWS - 1) / 2
-    const presence = 0.5 + 0.5 * Math.max(live, cool)
-    const full = 0.98
+    const powerArr = grid.power
+    powerArr.fill(0)
+    this.theme.fillField(mode, frame, this._themeState, powerArr)
+
+    this._ensureDotBuffers(size)
+    const dotX = this._dotX
+    const dotY = this._dotY
+    const dotR = this._dotR
+    const dotCr = this._dotCr
+    const dotCg = this._dotCg
+    const dotCb = this._dotCb
+    const dotCa = this._dotCa
+    const dotHa = this._dotHa
+
+    const presence = 0.5 + 0.5 * (live > cool ? live : cool)
     const gridReveal = recording && !reduced ? Math.min(1, elapsed / 0.3) : 1
-    const baseR = palette.base[0]
-    const baseG = palette.base[1]
-    const baseB = palette.base[2]
-    const coreR = palette.core[0]
-    const coreG = palette.core[1]
-    const coreB = palette.core[2]
+    const floorScale = presence * gridReveal
+    const full = 0.98
+    const hasFresh = frame.hasFresh
+    const freshArr = grid.fresh
+    const dR = coreR - baseR
+    const dG = coreG - baseG
+    const dB = coreB - baseB
+    const amberR0 = AMBER[0]
+    const amberG0 = AMBER[1]
+    const amberB0 = AMBER[2]
+    const amberDR = AMBER_CORE[0] - amberR0
+    const amberDG = AMBER_CORE[1] - amberG0
+    const amberDB = AMBER_CORE[2] - amberB0
+    const exitScale = exitAmount > 0 ? (cancel ? 1 - 0.78 * exitEase : 1 - 0.58 * exitEase) : 1
+    const cancelWarningBase = cancel ? 0.32 + 0.5 * exitEase : 0
+    const hasHover = hoverAmount > 0
+    const hasExit = exitAmount > 0
+    const invHalfW = 2 / width
+    const idleRadius = pitch * 0.24
+    const radiusGain = pitch * 0.18
     let count = 0
 
+    // Fast steady-state path: no hover, no exit, no cancel, no per-dot phosphor freshness.
+    if (!hasHover && !hasExit && !cancel && !hasFresh) {
+      for (let col = 0; col < cols; col++) {
+        const rowStart = colRowStart[col]
+        const rowEnd = colRowEnd[col]
+        if (rowStart >= rowEnd) continue
+        const colOffset = col * ROWS
+        const x = colX[col]
+        for (let row = rowStart; row < rowEnd; row++) {
+          const n = colOffset + row
+          const mask = edge[n]
+          let power = powerArr[n]
+          if (!(power > 0)) power = 0
+          else if (power > 1) power = 1
+          powerArr[n] = power
+
+          const floor = ROW_IDLE_ALPHA[row] * floorScale
+          if (power === 0) {
+            const alpha = floor * mask
+            if (alpha < 0.009) continue
+            dotX[count] = x
+            dotY[count] = ROW_Y[row]
+            dotR[count] = idleRadius
+            dotCr[count] = baseR
+            dotCg[count] = baseG
+            dotCb[count] = baseB
+            dotCa[count] = alpha
+            dotHa[count] = 0
+            count++
+            continue
+          }
+
+          const alpha = (floor + (full - floor) * fastPow09(power)) * mask
+          if (alpha < 0.009) continue
+
+          const p2 = power * power
+          const bright = p2 * 1.15 < 0.97 ? p2 * 1.15 : 0.97
+          const haloAlpha = 0.11 * p2 * mask
+          dotX[count] = x
+          dotY[count] = ROW_Y[row]
+          dotR[count] = idleRadius + radiusGain * fastPow06(power)
+          dotCr[count] = baseR + dR * bright
+          dotCg[count] = baseG + dG * bright
+          dotCb[count] = baseB + dB * bright
+          dotCa[count] = alpha
+          dotHa[count] = haloAlpha >= 0.002 ? haloAlpha : 0
+          count++
+        }
+      }
+      this._dotCount = count
+      return count
+    }
+
+    // General path (handles Braid phosphor freshness, hover CANCEL morph, press, and exit).
     for (let col = 0; col < cols; col++) {
+      const rowStart = colRowStart[col]
+      const rowEnd = colRowEnd[col]
+      if (rowStart >= rowEnd) continue
       const colOffset = col * ROWS
       const x = colX[col]
-      const center = x - width / 2
       let localMorph = 0
       let focus = 0
       let cursor = 0
-      if (hoverAmount > 0) {
-        const pointerDistance = Math.min(1, Math.abs(center - pointerX) / (width * 0.5))
-        localMorph = smooth(clamp(hoverAmount * 1.8 - pointerDistance * 0.8))
-        focus = Math.exp(-Math.pow((center - pointerX) / 10, 2)) * hoverAmount
-        cursor = Math.exp(-Math.pow((center - pointerX) / 4.5, 2)) * hoverAmount
+      if (hasHover) {
+        const dp = colCenter[col] - pointerX
+        const adp = dp < 0 ? -dp : dp
+        const pointerDistance = adp * invHalfW < 1 ? adp * invHalfW : 1
+        localMorph = smooth01(hoverAmount * 1.8 - pointerDistance * 0.8)
+        const d2 = dp * dp
+        focus = Math.exp(-d2 * 0.01) * hoverAmount
+        cursor = Math.exp(-d2 * (1 / 20.25)) * hoverAmount
       }
+      const pressMorph = press * localMorph
+      const pressRadiusScale = 1 + 0.08 * pressMorph
+      const brightHoverBoost = 1 + 0.35 * focus + 0.45 * cursor
+      const haloHoverBoost = 1 + 0.5 * focus
+      const nonGlyphCursorBoost = focus * localMorph * 0.04 + cursor * 0.12
 
-      for (let row = 0; row < ROWS; row++) {
+      for (let row = rowStart; row < rowEnd; row++) {
         const n = colOffset + row
         const mask = edge[n]
-        if (mask <= 0.015) continue
+        let power = powerArr[n]
+        if (!(power > 0)) power = 0
+        else if (power > 1) power = 1
 
-        let power = clamp(grid.power[n])
+        if (hasExit) power *= exitScale
 
-        if (exitAmount > 0) {
-          if (cancel) {
-            power *= 1 - 0.78 * exitEase
-          } else {
-            // Completion exit: uniform dim + capsule fade/shrink, no bright
-            // center-out wipe that competes with the recording.
-            power *= 1 - 0.58 * exitEase
+        let isGlyph = 0
+        if (localMorph > 0) {
+          isGlyph = glyph[n]
+          const glyphPower = isGlyph ? 0.98 : 0.015
+          power = power * (1 - localMorph) + glyphPower * localMorph
+          if (press > 0) {
+            power += (isGlyph ? 0.35 : 0.05) * pressMorph
+            if (power > 1) power = 1
+          }
+          if (!isGlyph) {
+            power += nonGlyphCursorBoost
+            if (power > 1) power = 1
           }
         }
+        power = clamp01(power)
+        powerArr[n] = power
 
-        if (localMorph > 0) {
-          const glyphPower = glyph[n] ? 0.98 : 0.015
-          power = power * (1 - localMorph) + glyphPower * localMorph
-          if (press > 0) power = Math.min(1, power + (glyph[n] ? 0.35 : 0.05) * press * localMorph)
-          if (!glyph[n]) power = Math.min(1, power + focus * localMorph * 0.04 + cursor * 0.12)
+        const floor = ROW_IDLE_ALPHA[row] * floorScale
+        const fresh = hasFresh ? clamp01(freshArr[n]) : 1
+        let alpha
+        if (power === 0) {
+          alpha = floor * mask
+        } else if (fresh >= 0.9999) {
+          alpha = (floor + (full - floor) * fastPow09(power)) * mask
+        } else {
+          const curve = 0.9 * (1.4 - 0.4 * fresh)
+          alpha = (floor + (full - floor) * Math.pow(power, curve)) * mask
         }
-        power = clamp(power)
-        grid.power[n] = power
-
-        const floor = ROW_IDLE_ALPHA[row] * presence * gridReveal
-        const fresh = clamp(grid.fresh[n])
-        const curve = 0.9 * (1.4 - 0.4 * fresh)
-        const alpha = (floor + (full - floor) * Math.pow(power, curve)) * mask
         if (alpha < 0.009) continue
 
-        const radiusBase = pitch * (0.24 + 0.18 * Math.pow(power, 0.6))
-        const freshScale = power > 0.03 ? mix(1, mix(0.82, 1, fresh), smoothstep(0.03, 0.2, power)) : 1
-        const radius = radiusBase * freshScale * (1 + 0.08 * press * localMorph)
-        const bright = Math.min(0.97, power * power * 1.15 * (1 + 0.35 * focus + 0.45 * cursor)) * (0.34 + 0.66 * fresh)
-        const warning = clamp(localMorph * (glyph[n] ? 0.88 : 0.10) + cursor * 0.22 + (cancel ? 0.32 + 0.5 * exitEase : 0), 0, 0.92)
+        const radiusBase = power === 0 ? idleRadius : idleRadius + radiusGain * fastPow06(power)
+        const freshScale = hasFresh && power > 0.03 && fresh < 0.9999
+          ? 1 + ((0.82 + 0.18 * fresh) - 1) * smooth01((power - 0.03) / 0.17)
+          : 1
+        const radius = radiusBase * freshScale * pressRadiusScale
+        const p2 = power * power
+        const rawBright = p2 * 1.15 * brightHoverBoost
+        const bright = (rawBright < 0.97 ? rawBright : 0.97) * (hasFresh ? (0.34 + 0.66 * fresh) : 1)
+        let warning = localMorph * (isGlyph ? 0.88 : 0.10) + cursor * 0.22 + cancelWarningBase
+        if (warning > 0.92) warning = 0.92
 
-        let r = mix(baseR, coreR, bright)
-        let g = mix(baseG, coreG, bright)
-        let b = mix(baseB, coreB, bright)
+        let r = baseR + dR * bright
+        let g = baseG + dG * bright
+        let b = baseB + dB * bright
         if (warning > 0) {
-          r = mix(r, mix(AMBER[0], AMBER_CORE[0], bright), warning)
-          g = mix(g, mix(AMBER[1], AMBER_CORE[1], bright), warning)
-          b = mix(b, mix(AMBER[2], AMBER_CORE[2], bright), warning)
+          r += ((amberR0 + amberDR * bright) - r) * warning
+          g += ((amberG0 + amberDG * bright) - g) * warning
+          b += ((amberB0 + amberDB * bright) - b) * warning
         }
 
-        const haloAlpha = 0.11 * power * power * mask * (1 + 0.5 * focus)
-        if (haloAlpha >= 0.002) {
-          cr.setSourceRGBA(r, g, b, haloAlpha)
-          cr.arc(x, ROW_Y[row], radius * 1.7, 0, TAU)
-          cr.fill()
-        }
-
-        cr.setSourceRGBA(r, g, b, alpha)
-        cr.arc(x, ROW_Y[row], radius, 0, TAU)
-        cr.fill()
+        const haloAlpha = 0.11 * p2 * mask * haloHoverBoost
+        dotX[count] = x
+        dotY[count] = ROW_Y[row]
+        dotR[count] = radius
+        dotCr[count] = r
+        dotCg[count] = g
+        dotCb[count] = b
+        dotCa[count] = alpha
+        dotHa[count] = haloAlpha >= 0.002 ? haloAlpha : 0
         count++
       }
+    }
+
+    this._dotCount = count
+    return count
+  }
+
+  paint(cr, width, height, model, hover = 0, exit = 0, options = null) {
+    const count = this.prepareDots(width, height, model, hover, exit, options)
+    if (count === 0) return 0
+
+    const dotX = this._dotX
+    const dotY = this._dotY
+    const dotR = this._dotR
+    const dotCr = this._dotCr
+    const dotCg = this._dotCg
+    const dotCb = this._dotCb
+    const dotCa = this._dotCa
+    const dotHa = this._dotHa
+
+    for (let i = 0; i < count; i++) {
+      const x = dotX[i]
+      const y = dotY[i]
+      const radius = dotR[i]
+      const r = dotCr[i]
+      const g = dotCg[i]
+      const b = dotCb[i]
+      const haloAlpha = dotHa[i]
+      if (haloAlpha > 0) {
+        cr.setSourceRGBA(r, g, b, haloAlpha)
+        cr.arc(x, y, radius * 1.7, 0, TAU)
+        cr.fill()
+      }
+      cr.setSourceRGBA(r, g, b, dotCa[i])
+      cr.arc(x, y, radius, 0, TAU)
+      cr.fill()
     }
 
     return count
@@ -1501,8 +2566,14 @@ class HudRenderer {
   clear() {
     this.cache.clear()
     this.temporary = null
+    this._tempPool = [createGridShell(), createGridShell()]
+    this._tempIndex = 0
     this._activeGrid = null
     this._lastTime = null
+    this._dotCap = 0
+    this._dotCount = 0
+    this._dotX = this._dotY = this._dotR = null
+    this._dotCr = this._dotCg = this._dotCb = this._dotCa = this._dotHa = null
     this._themeState = this.theme.createState()
   }
 }

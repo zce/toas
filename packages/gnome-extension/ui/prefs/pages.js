@@ -4,6 +4,7 @@
 import Adw from 'gi://Adw'
 import Gdk from 'gi://Gdk'
 import Gio from 'gi://Gio'
+import GLib from 'gi://GLib'
 import Gtk from 'gi://Gtk'
 
 import {
@@ -147,11 +148,74 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   page.banner = banner
 
   const config = readProcessingConfig(settings, providers)
-  const saveConfig = () => writeProcessingConfig(settings, config)
+  let saveTimerId = 0
+  let saveDirty = false
+  let metaDirty = false
+
+  const cancelSaveTimer = () => {
+    if (saveTimerId) {
+      GLib.source_remove(saveTimerId)
+      saveTimerId = 0
+    }
+  }
+  const flushPendingConfig = ({ clearMeta = true } = {}) => {
+    cancelSaveTimer()
+    if (clearMeta) metaDirty = false
+    if (saveDirty) {
+      saveDirty = false
+      writeProcessingConfig(settings, config)
+    }
+  }
+  const flushPendingEdits = () => {
+    const hadMeta = metaDirty
+    cancelSaveTimer()
+    if (saveDirty) {
+      saveDirty = false
+      writeProcessingConfig(settings, config)
+    }
+    if (hadMeta) {
+      metaDirty = false
+      refreshMeta()
+    }
+  }
+  const saveConfig = () => {
+    cancelSaveTimer()
+    saveDirty = false
+    metaDirty = false
+    writeProcessingConfig(settings, config)
+  }
+  const scheduleSaveConfig = (needsMeta = false) => {
+    saveDirty = true
+    if (needsMeta) metaDirty = true
+    cancelSaveTimer()
+    saveTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+      saveTimerId = 0
+      flushPendingEdits()
+      return GLib.SOURCE_REMOVE
+    })
+  }
+  const scheduleMetaRefresh = () => {
+    metaDirty = true
+    cancelSaveTimer()
+    saveTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+      saveTimerId = 0
+      flushPendingEdits()
+      return GLib.SOURCE_REMOVE
+    })
+  }
+  // On unmap, persist pending config but preserve metaDirty so switching back
+  // to Processing refreshes the banner/subtitles on map; on destroy/close,
+  // persist config only without touching tearing-down widgets.
+  page.connect('unmap', () => flushPendingConfig({ clearMeta: false }))
+  page.connect('map', () => {
+    if (metaDirty) refreshMeta()
+  })
+  page.connect('destroy', () => flushPendingConfig({ clearMeta: true }))
 
   let lastState = null
 
   const copyOptimizationPrompt = (target, history = readRecentHistory(30)) => {
+    flushPendingEdits()
     const capabilities = lastState?.primary?.capabilities
     const prompt = buildOptimizationPrompt({
       target,
@@ -246,11 +310,14 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
     const entry = (config.transcription.providers[providerId] ??= {})
     const connection = buildConnectionTestRow({
       title: 'Connection',
-      runTest: () => runConnectionTest({ settings, providers, role: 'primary' })
+      runTest: () => {
+        flushPendingEdits()
+        return runConnectionTest({ settings, providers, role: 'primary' })
+      }
     })
     const onEdited = () => {
       connection.reset()
-      refreshMeta()
+      scheduleMetaRefresh()
     }
 
     const secretField = provider?.manifest?.fields?.find(field => field.type === 'secret')
@@ -278,8 +345,8 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
         placeholder: defaultModel,
         onChanged: text => {
           entry[modelField.key] = text
-          saveConfig()
-          onEdited()
+          scheduleSaveConfig(true)
+          connection.reset()
         }
       }))
     }
@@ -296,8 +363,8 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
         placeholder: defaultValue,
         onChanged: text => {
           entry[field.key] = text
-          saveConfig()
-          onEdited()
+          scheduleSaveConfig(true)
+          connection.reset()
         }
       }))
     }
@@ -314,8 +381,8 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
           const override = normalizeEndpointOverride(text, defaultEndpoint)
           if (override === undefined) delete entry[endpointField.key]
           else entry[endpointField.key] = override
-          saveConfig()
-          onEdited()
+          scheduleSaveConfig(true)
+          connection.reset()
         }
       }))
     }
@@ -349,7 +416,10 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
 
   const refineConnection = buildConnectionTestRow({
     title: 'Connection',
-    runTest: () => runConnectionTest({ settings, providers, role: 'refine' })
+    runTest: () => {
+      flushPendingEdits()
+      return runConnectionTest({ settings, providers, role: 'refine' })
+    }
   })
   const onRefineEdited = () => {
     refineConnection.reset()
@@ -389,8 +459,8 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       placeholder: 'https://api.openai.com/v1',
       onChanged: text => {
         config.refine.baseUrl = text.trim()
-        saveConfig()
-        onRefineEdited()
+        scheduleSaveConfig(true)
+        refineConnection.reset()
       }
     }).row,
     buildEnvAwareEntryRow({
@@ -401,7 +471,8 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       placeholder: 'Paste API key',
       onChanged: text => {
         writeProviderSecret(settings, refineProviderId, refineSecretField?.key ?? 'key', text)
-        onRefineEdited()
+        refineConnection.reset()
+        scheduleMetaRefresh()
       }
     }).row,
     buildEntryRow({
@@ -410,8 +481,8 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       placeholder: 'e.g. gpt-4o-mini, gemma4',
       onChanged: text => {
         config.refine.model = text
-        saveConfig()
-        onRefineEdited()
+        scheduleSaveConfig(true)
+        refineConnection.reset()
       }
     }),
     refineConnection.row,
@@ -423,7 +494,7 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
       maxHeight: 520,
       onChanged: text => {
         config.refine.instructions = text
-        saveConfig()
+        scheduleSaveConfig(false)
       }
     }),
     refineAdvancedRow
@@ -463,6 +534,7 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   optimizeGroup.add(optimizeRow)
 
   refreshMeta = () => {
+    metaDirty = false
     const coreConfig = toCoreConfig(config, providers, { resolveEnv: true })
     const secrets = snapshotProviderSecrets(settings, providers)
     const state = evaluateProcessingState({ config, coreConfig, secrets, providers })
@@ -490,6 +562,8 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
   renderTranscriptionDetails()
   syncRefineVisibility()
   refreshMeta()
+  page._primaryReady = Boolean(lastState?.primary?.issues?.length === 0)
+  page._flushPendingConfig = flushPendingConfig
 
   addAll(page, [transcriptionGroup, contextGroup, refineGroup, optimizeGroup])
   return page

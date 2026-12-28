@@ -208,4 +208,80 @@ test('stalled pw-record is terminated and its partial recording discarded', asyn
   expectEqual(value._output, null)
 })
 
+test('in-memory capture assembles valid WAV, persists asynchronously when enabled, and stays zero-disk when disabled', async () => {
+  const dir = GLib.dir_make_tmp('toas-audio-mem-XXXXXX')
+  const pcm = new Uint8Array(6400)
+  for (let i = 0; i < pcm.length; i += 2) {
+    pcm[i] = 0x10
+    pcm[i + 1] = 0x04
+  }
+
+  // persistToDisk: false -> zero files written, in-memory WAV bytes populated.
+  const levels = []
+  const ephemeral = recorder({
+    recordingsDirectory: dir,
+    minimumDurationMs: 200,
+    persistToDisk: false,
+    onLevel: rms => levels.push(rms)
+  })
+  ephemeral._id = 'ephem-1'
+  ephemeral._path = null
+  ephemeral._totalBytes = 0
+  ephemeral._chunks = []
+  let readIdx = 0
+  ephemeral._process = { send_signal: () => {} }
+  ephemeral._stream = {
+    read_bytes_async: async () => {
+      if (readIdx++ === 0) return new GLib.Bytes(pcm)
+      return new GLib.Bytes(new Uint8Array())
+    }
+  }
+  ephemeral._readPromise = ephemeral._readLoop()
+
+  const ephemOutcome = await ephemeral.stop()
+  expectEqual(ephemOutcome.kind, 'ok')
+  expectEqual(ephemOutcome.recording.path, null)
+  expectEqual(ephemOutcome.recording.persistPromise, undefined)
+  expectEqual(ephemOutcome.recording.bytes.length, 44 + pcm.length)
+  expectEqual(levels.length, 2)
+  const expectedSample = ((0x10 | (0x04 << 8)) << 16 >> 16) / 32768
+  expectEqual(Math.abs(levels[0] - Math.abs(expectedSample)) < 1e-6, true)
+
+  // persistToDisk: true -> in-memory WAV + async 0600 file persistence.
+  const persisted = recorder({
+    recordingsDirectory: dir,
+    minimumDurationMs: 200,
+    persistToDisk: true
+  })
+  const outPath = GLib.build_filenamev([dir, 'persisted-1.wav'])
+  persisted._id = 'persisted-1'
+  persisted._path = outPath
+  persisted._totalBytes = 0
+  persisted._chunks = []
+  let pIdx = 0
+  persisted._process = { send_signal: () => {} }
+  persisted._stream = {
+    read_bytes_async: async () => {
+      if (pIdx++ === 0) return new GLib.Bytes(pcm)
+      return new GLib.Bytes(new Uint8Array())
+    }
+  }
+  persisted._readPromise = persisted._readLoop()
+
+  const persOutcome = await persisted.stop()
+  expectEqual(persOutcome.kind, 'ok')
+  expectEqual(persOutcome.recording.path, outPath)
+  expectEqual(persOutcome.recording.bytes.length, 44 + pcm.length)
+  await persOutcome.recording.persistPromise
+
+  const file = Gio.File.new_for_path(outPath)
+  const mode = file.query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null).get_attribute_uint32('unix::mode') & 0o777
+  expectEqual(mode, 0o600)
+  const [, diskBytes] = file.load_contents(null)
+  expectEqual(diskBytes.length, 44 + pcm.length)
+
+  file.delete(null)
+  GLib.rmdir(dir)
+})
+
 await run()

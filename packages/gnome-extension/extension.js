@@ -23,15 +23,19 @@ export default class ToasExtension extends Extension {
     try {
       this._settings = this.getSettings()
       this._signalIds = []
-      this._history = new HistoryStore(this._settings)
+      this._confirmDialog = null
+      // Defer history pruning and orphan scan to low-priority idle so enable()
+      // and screen-unlock execute zero synchronous filesystem I/O.
+      this._history = new HistoryStore(this._settings, { deferStartupMaintenance: true })
       const notifier = { notify: (title, body = '') => Main.notify(title, body) }
       this._historyClipboard = St.Clipboard.get_default()
 
       this._indicator = new ToasIndicator({
         onToggle: () => { if (this._guardReadyToRecord()) this._orchestrator?.toggle() },
-        onClearHistory: () => this._confirmDialog?.open(global.get_current_time()),
+        onClearHistory: () => this._openClearHistoryDialog(),
         onOpenPreferences: () => this._openPreferences(),
         onListHistory: () => this._history.list({ limit: 30 }),
+        onHistoryVersion: () => this._history.version,
         onCopyEntry: entry => this._copyEntry(entry, notifier),
         onRetryEntry: entry => this._retryEntry(entry, notifier),
         onCanRetryEntry: entry => this._history.resolveAudio(entry).available
@@ -72,21 +76,10 @@ export default class ToasExtension extends Extension {
         settings: this._settings,
         notifier,
         onOpenPreferences: () => this._openPreferences(),
-        hasExistingHistory: () => this._history.list({ limit: 1 }).length > 0
+        hasExistingHistory: () => this._history.hasAnyEntry()
       })
-      this._onboarding.maybeShowOnboarding(this._coreRunner.primaryReady())
-
-      try {
-        this._confirmDialog = new ConfirmDialog({
-          title: 'Clear local history?',
-          description: 'Delete saved text and recordings from this device. This cannot be undone.',
-          confirmLabel: 'Clear',
-          onConfirm: () => this._doClearHistory()
-        })
-      } catch (error) {
-        console.error(`[toas] Could not create confirm dialog: ${error.message}`)
-        this._confirmDialog = null
-      }
+      // Pass a lazy thunk so already-onboarded users never parse config/secrets on enable().
+      this._onboarding.maybeShowOnboarding(() => this._coreRunner.primaryReady())
 
       this._indicator.addToPanel(this.uuid, this._indicatorPlacement())
       this._signalIds.push(
@@ -126,6 +119,23 @@ export default class ToasExtension extends Extension {
       this[key] = null
     }
     this._onboarding = this._historyClipboard = this._settings = null
+  }
+
+  _openClearHistoryDialog() {
+    if (!this._confirmDialog) {
+      try {
+        this._confirmDialog = new ConfirmDialog({
+          title: 'Clear local history?',
+          description: 'Delete saved text and recordings from this device. This cannot be undone.',
+          confirmLabel: 'Clear',
+          onConfirm: () => this._doClearHistory()
+        })
+      } catch (error) {
+        console.error(`[toas] Could not create confirm dialog: ${error.message}`)
+        return
+      }
+    }
+    this._confirmDialog.open(global.get_current_time())
   }
 
   _indicatorPlacement() {

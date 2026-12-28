@@ -227,6 +227,7 @@ export function buildEnvAwareEntryRow({ title, text = '', secret = false, envNam
   const envIcon = new Gtk.Image({ icon_name: 'emblem-ok-symbolic' })
   row.add_suffix(envIcon)
 
+  const resolvedEnv = activeEnvVar(envNames)
   let activeEnv = null
   const syncPlaceholder = attachFocusPlaceholder(row, () => envPlaceholder({
     fallback: placeholder,
@@ -235,7 +236,7 @@ export function buildEnvAwareEntryRow({ title, text = '', secret = false, envNam
   }))
 
   const syncEnv = () => {
-    activeEnv = !row.get_text().trim() ? activeEnvVar(envNames) : null
+    activeEnv = !row.get_text().trim() ? resolvedEnv : null
     envIcon.visible = Boolean(activeEnv)
     envIcon.tooltip_text = activeEnv ? `Using ${activeEnv.name}` : ''
     syncPlaceholder()
@@ -296,7 +297,7 @@ export function buildTextAreaRow({
     label.add_css_class('toas-multiline-placeholder')
     const overlay = new Gtk.Overlay({ child: scroller })
     overlay.add_overlay(label)
-    syncPlaceholder = () => { label.visible = buffer.text.length === 0 }
+    syncPlaceholder = () => { label.visible = buffer.get_char_count() === 0 }
     buffer.connect('changed', syncPlaceholder)
     box.append(overlay)
   } else {

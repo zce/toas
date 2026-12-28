@@ -55,10 +55,52 @@ export class AttemptSignal {
 // Soup covers send and complete body read, including on HTTP error statuses.
 Gio._promisify(Soup.Session.prototype, 'send_and_read_async', 'send_and_read_finish')
 
+const PRECONNECT_COOLDOWN_US = 15_000_000
+
 export class SoupHttpTransport {
   constructor({ timeoutMs = 120000 } = {}) {
-    this._session = new Soup.Session()
+    this._soupSession = null
+    this._destroyed = false
     this._timeoutMs = timeoutMs
+    this._preconnectedAt = new Map()
+  }
+
+  // Lazily allocates Soup.Session on first network activity so extension
+  // enable()/unlock pays zero TLS, proxy, or resolver initialization cost.
+  get _session() {
+    if (this._destroyed) return null
+    this._soupSession ??= new Soup.Session()
+    return this._soupSession
+  }
+
+  set _session(value) {
+    this._soupSession = value
+  }
+
+  // Asynchronously warms DNS + TCP + TLS while the user is speaking so the
+  // subsequent upload reuses a live pooled connection.
+  preconnect(url) {
+    if (this._destroyed || typeof url !== 'string') return
+    if (!url.startsWith('https://') && !url.startsWith('http://')) return
+    const session = this._session
+    if (!session?.preconnect_async) return
+
+    const origin = extractOrigin(url)
+    const now = GLib.get_monotonic_time()
+    const last = this._preconnectedAt.get(origin)
+    if (last != null && now - last < PRECONNECT_COOLDOWN_US) return
+    this._preconnectedAt.set(origin, now)
+
+    const message = Soup.Message.new('HEAD', url)
+    if (!message) return
+    session.preconnect_async(message, GLib.PRIORITY_LOW, null, (sess, result) => {
+      try {
+        sess.preconnect_finish(result)
+      } catch {
+        // Preconnect is purely opportunistic; real send() handles errors.
+        this._preconnectedAt.delete(origin)
+      }
+    })
   }
 
   /**
@@ -75,8 +117,9 @@ export class SoupHttpTransport {
       throw transportError('network', `Invalid request URL: ${request.url}`)
     }
 
+    const requestHeaders = message.get_request_headers()
     for (const [key, value] of Object.entries(request.headers || {})) {
-      message.get_request_headers().append(key, String(value))
+      requestHeaders.append(key, String(value))
     }
 
     if (request.body) {
@@ -140,9 +183,18 @@ export class SoupHttpTransport {
   }
 
   destroy() {
-    this._session?.abort()
-    this._session = null
+    this._destroyed = true
+    this._soupSession?.abort()
+    this._soupSession = null
+    this._preconnectedAt.clear()
   }
+}
+
+function extractOrigin(url) {
+  const schemeEnd = url.indexOf('://')
+  if (schemeEnd < 0) return url
+  const pathStart = url.indexOf('/', schemeEnd + 3)
+  return pathStart < 0 ? url : url.slice(0, pathStart)
 }
 
 function transportError(category, message) {

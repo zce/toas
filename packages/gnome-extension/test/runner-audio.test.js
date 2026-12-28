@@ -34,4 +34,66 @@ test('audio loading succeeds and refuses a cancelled attempt', async () => {
   }
 })
 
+test('in-memory recording bytes bypass disk I/O and release buffer after encoding', async () => {
+  const runner = new CoreRunner({ settings: {} })
+  try {
+    const recording = {
+      path: '/nonexistent/should-not-be-read.wav',
+      bytes: new Uint8Array([1, 2, 3]),
+      mimeType: 'audio/wav',
+      sampleRate: 16000,
+      durationMs: 100
+    }
+    const audio = await runner._loadAudio(recording, null)
+    expectEqual(audio.base64, 'AQID')
+    expectEqual(recording.bytes, null)
+  } finally {
+    runner.destroy()
+  }
+})
+
+test('primaryReady caches readiness and invalidates on processing-config or provider-secrets changes', () => {
+  const listeners = new Map()
+  let nextId = 1
+  let getConfigReads = 0
+  const secrets = {}
+  const settings = {
+    get_string(key) {
+      if (key === 'processing-config') {
+        getConfigReads++
+        return '{}'
+      }
+      return ''
+    },
+    get_value(key) {
+      return key === 'provider-secrets' ? GLib.Variant.new('a{ss}', secrets) : null
+    },
+    connect(signal, cb) {
+      const id = nextId++
+      listeners.set(id, { signal, cb })
+      return id
+    },
+    disconnect(id) {
+      listeners.delete(id)
+    }
+  }
+
+  const runner = new CoreRunner({ settings })
+  try {
+    expectEqual(runner.primaryReady(), false)
+    const afterFirst = getConfigReads
+    expectEqual(runner.primaryReady(), false)
+    expectEqual(getConfigReads, afterFirst, 'repeated readiness checks must hit the cache')
+
+    secrets['providers/qwen/key'] = 'secret-key'
+    for (const { signal, cb } of listeners.values()) {
+      if (signal === 'changed::provider-secrets') cb()
+    }
+    expectEqual(runner.primaryReady(), true)
+    expectTruthy(getConfigReads > afterFirst, 'secret change must invalidate cached readiness')
+  } finally {
+    runner.destroy()
+  }
+})
+
 await run()

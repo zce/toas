@@ -504,4 +504,97 @@ test('destroy aborts processing and deletes live-owned recording only', async ()
   await pending.catch(() => {})
 })
 
+test('async WAV persist failure cleans up target path and persists history without audio.file', async () => {
+  const persistPromise = Promise.reject(new Error('disk full'))
+  persistPromise.catch(() => {})
+  const recording = {
+    id: 'rec-persist-fail',
+    path: '/tmp/rec-persist-fail.wav',
+    durationMs: 2000,
+    mimeType: 'audio/wav',
+    bytes: new Uint8Array([1, 2, 3]),
+    persistPromise
+  }
+  const { orchestrator, history, output } = makeOrchestrator({
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
+    core: new FakeCore({ delayMs: 20, text: 'hello' })
+  })
+
+  orchestrator.begin()
+  await orchestrator.end()
+
+  expectEqual(output.writes, ['hello'])
+  expectEqual(history.appends.length, 1)
+  expectEqual(Object.hasOwn(history.appends[0].audio, 'file'), false)
+  expectEqual(history.discarded.some(item => item.path === '/tmp/rec-persist-fail.wav'), true)
+  orchestrator.destroy()
+})
+
+test('cancel during in-flight async WAV persist cancels write and removes file after settle', async () => {
+  let resolvePersist
+  let cancelled = false
+  const persistPromise = new Promise(resolve => { resolvePersist = resolve })
+  const recording = {
+    id: 'rec-persist-cancel',
+    path: '/tmp/rec-persist-cancel.wav',
+    durationMs: 2000,
+    mimeType: 'audio/wav',
+    bytes: new Uint8Array([1, 2, 3]),
+    persistPromise,
+    persistCancellable: { cancel: () => { cancelled = true } }
+  }
+  const { orchestrator, core, history } = makeOrchestrator({
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
+    core: new FakeCore({ delayMs: 50 })
+  })
+
+  orchestrator.begin()
+  const pending = orchestrator.end()
+  await waitFor(() => core.receivedSignals.length > 0)
+  orchestrator.cancel()
+  await pending
+
+  expectEqual(cancelled, true)
+  expectEqual(history.discarded, [], 'must wait for in-flight write to settle before unlinking')
+  resolvePersist()
+  await Promise.resolve()
+  await Promise.resolve()
+  expectEqual(history.discarded, [recording])
+  orchestrator.destroy()
+})
+
+test('destroy during in-flight async persist that subsequently fails still unlinks original path', async () => {
+  let rejectPersist
+  let cancelled = false
+  const persistPromise = new Promise((_resolve, reject) => { rejectPersist = reject })
+  persistPromise.catch(() => {})
+  const recording = {
+    id: 'rec-destroy-persist-fail',
+    path: '/tmp/rec-destroy-persist-fail.wav',
+    durationMs: 2000,
+    mimeType: 'audio/wav',
+    bytes: new Uint8Array([1, 2, 3]),
+    persistPromise,
+    persistCancellable: { cancel: () => { cancelled = true } }
+  }
+  const { orchestrator, core, history } = makeOrchestrator({
+    recorder: new FakeRecorder({ recording: okOutcome(recording) }),
+    core: new FakeCore({ delayMs: 50 })
+  })
+
+  orchestrator.begin()
+  const pending = orchestrator.end()
+  await waitFor(() => core.receivedSignals.length > 0)
+  orchestrator.destroy()
+  // Simulate concurrent path clearing before persistPromise settles with error.
+  recording.path = null
+  rejectPersist(new Error('I/O cancelled'))
+  await pending.catch(() => {})
+  await Promise.resolve()
+  await Promise.resolve()
+
+  expectEqual(cancelled, true)
+  expectEqual(history.discarded.some(item => item.path === '/tmp/rec-destroy-persist-fail.wav'), true)
+})
+
 await run()

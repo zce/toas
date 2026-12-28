@@ -213,4 +213,65 @@ test('startup skips malformed JSONL lines and removes orphaned recordings', () =
   reopened.destroy()
 })
 
+test('deferred startup maintenance avoids eager I/O, executes on first access, and tracks version', () => {
+  const settings = new FakeSettings()
+  const setup = new HistoryStore(settings)
+  setup.clear()
+  setup.append(entry('h1', { audioFile: 'h1.wav' }))
+  const keptWav = makeRecording(setup, 'h1.wav')
+  const orphanWav = makeRecording(setup, 'lazy-orphan.wav')
+  setup.destroy()
+
+  const deferred = new HistoryStore(settings, { deferStartupMaintenance: true })
+  // Construction and read-only hasAnyEntry() must not trigger startup maintenance or orphan removal.
+  expectEqual(deferred.hasAnyEntry(), true)
+  expectEqual(GLib.file_test(orphanWav, GLib.FileTest.EXISTS), true)
+  const v0 = deferred.version
+
+  // First full access runs maintenance synchronously (removes orphan and loads entries).
+  expectEqual(deferred.list().map(item => item.id), ['h1'])
+  expectEqual(GLib.file_test(orphanWav, GLib.FileTest.EXISTS), false)
+  expectEqual(GLib.file_test(keptWav, GLib.FileTest.EXISTS), true)
+
+  deferred.append(entry('h2'))
+  expectTruthy(deferred.version > v0)
+  const v1 = deferred.version
+  deferred.update('h2', { status: 'ok', text: 'updated', transcribe: { text: 'updated' } })
+  expectTruthy(deferred.version > v1)
+
+  deferred.clear()
+  expectEqual(deferred.hasAnyEntry(), false)
+  deferred.destroy()
+})
+
+test('readRecentHistory backwards scanner returns exact newest-first window across malformed lines', () => {
+  const path = `${tmpRoot}/recent-scan.jsonl`
+  const lines = []
+  for (let i = 0; i < 100; i++) {
+    lines.push(JSON.stringify(entry(`item-${i}`, { text: `中文消息 ${i} — ${'测试'.repeat(30)}` })))
+    if (i === 95) lines.push('{not valid json')
+    if (i === 97) lines.push('')
+  }
+  GLib.file_set_contents(path, `${lines.join('\n')}\n\n`)
+  // Tail window crosses multi-byte UTF-8 boundaries and expands cleanly beyond 4 KB.
+  const latestOne = readRecentHistory(1, path)
+  expectEqual(latestOne.map(item => item.id), ['item-99'])
+  const recent = readRecentHistory(5, path)
+  expectEqual(recent.map(item => item.id), ['item-99', 'item-98', 'item-97', 'item-96', 'item-95'])
+  const expanded = readRecentHistory(80, path)
+  expectEqual(expanded.length, 80)
+  expectEqual(expanded[0].id, 'item-99')
+  expectEqual(expanded[79].id, 'item-20')
+
+  // Empty and whitespace-only files return [] cleanly.
+  const emptyPath = `${tmpRoot}/empty.jsonl`
+  GLib.file_set_contents(emptyPath, '')
+  expectEqual(readRecentHistory(1, emptyPath), [])
+  GLib.file_set_contents(emptyPath, '\n\n   \n')
+  expectEqual(readRecentHistory(1, emptyPath), [])
+
+  Gio.File.new_for_path(path).delete(null)
+  Gio.File.new_for_path(emptyPath).delete(null)
+})
+
 await run()

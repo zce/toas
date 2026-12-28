@@ -87,4 +87,14 @@ test('unconfigured guard warns once and opens preferences', () => {
   expectEqual(getPrefsOpened(), 1)
 })
 
+test('maybeShowOnboarding skips lazy readiness thunk when already shown', () => {
+  const { onboarding } = make({ shown: true })
+  let evaluated = 0
+  expectEqual(onboarding.maybeShowOnboarding(() => {
+    evaluated++
+    return true
+  }), false)
+  expectEqual(evaluated, 0)
+})
+
 await run()
