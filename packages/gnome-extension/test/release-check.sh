@@ -27,15 +27,8 @@ step "Import graph"
 gjs -m test/imports.test.js >/dev/null 2>&1 && echo "ok" || { echo "FAILED"; rc=1; }
 
 step "Docs interactive demo sync"
-demo="../../docs/interactive-demo.js"
-if [ -f "$demo" ]; then
-  begin='// BEGIN SYNCED: packages/gnome-extension/ui/hud/engine.js'
-  end='// END SYNCED: packages/gnome-extension/ui/hud/engine.js'
-  if diff -u <(./test/sync-docs-demo.sh --render) <(awk -v begin="$begin" -v end="$end" '
-    $0 == begin { syncing = 1 }
-    syncing
-    $0 == end && syncing { exit }
-  ' "$demo") >/dev/null; then
+if [ -f "../../docs/interactive-demo.js" ]; then
+  if ./test/sync-docs-demo.sh --check; then
     echo "ok"
   else
     echo "FAILED: docs/interactive-demo.js is out of sync with ui/hud/engine.js (run ./test/sync-docs-demo.sh)"

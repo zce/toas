@@ -2,13 +2,7 @@
 // manifests. Shared product rules live in Core; this host adds no GSettings or
 // environment fallbacks (the plugin has no process access).
 
-import {
-  DEFAULT_REFINE_INSTRUCTIONS,
-  normalizeProcessingConfig,
-  providerIdsFor,
-  refineProviderIdFor,
-  toCoreConfig as projectCoreConfig,
-} from "../../core/config.js";
+import { normalizeProcessingConfig, toCoreConfig } from "../../core/config.js";
 import { resolveSelection } from "../../core/process.js";
 
 export {
@@ -18,14 +12,9 @@ export {
   providerIdsFor,
   refineProviderIdFor,
   selectTranscriptionProvider,
+  toCoreConfig,
 } from "../../core/config.js";
 export { inspectProcessingSteps as inspectProcessing } from "../../core/process.js";
-
-// Projects persisted product configuration onto Core's
-// ({ providers, primary, refine }) execution contract.
-export function toCoreConfig(config, providerRegistry) {
-  return projectCoreConfig(config, providerRegistry, { excludeSecretSelectionValues: true });
-}
 
 export function snapshotProcessingConfig(storedOrConfig, providerRegistry) {
   return toCoreConfig(normalizeProcessingConfig(storedOrConfig, providerRegistry), providerRegistry);

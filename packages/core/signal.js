@@ -23,11 +23,16 @@ export class AttemptSignal {
   }
 
   addEventListener(_type, listener) {
+    if (typeof listener !== 'function') return
     if (this._aborted) {
-      listener()
+      try {
+        listener()
+      } catch {
+        // Late listeners follow the same isolation as abort-time listeners.
+      }
       return
     }
-    if (typeof listener === 'function') this._listeners.push(listener)
+    this._listeners.push(listener)
   }
 
   removeEventListener(_type, listener) {

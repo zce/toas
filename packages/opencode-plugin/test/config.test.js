@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { providers } from "../../core/providers/registry.js";
 import {
   DEFAULT_REFINE_INSTRUCTIONS,
+  REFINE_PROVIDER_ID,
   inspectProcessing,
   normalizeProcessingConfig,
   primaryReady,
@@ -17,6 +18,7 @@ describe("config normalization and projection", () => {
     expect(providerIdsFor(providers, "audio")).toEqual(["qwen", "doubao", "mimo"]);
     expect(providerIdsFor(providers, "text", true)).toEqual(["openai-compatible"]);
     expect(refineProviderIdFor(providers)).toBe("openai-compatible");
+    expect(REFINE_PROVIDER_ID).toBe("openai-compatible");
   });
 
   test("normalizes defaults and stored values without a selection shadow cache", () => {
@@ -72,6 +74,15 @@ describe("config normalization and projection", () => {
       instructions,
       onError: "abort",
     });
+  });
+
+  test("preserves own __proto__ provider entries without prototype pollution", () => {
+    const stored = JSON.parse(
+      '{"transcription":{"provider":"qwen","providers":{"qwen":{"model":"m"},"__proto__":{"polluted":true}}}}'
+    );
+    const normalized = normalizeProcessingConfig(stored, providers);
+    expect(Object.prototype.hasOwnProperty.call(normalized.transcription.providers, "__proto__")).toBe(true);
+    expect(normalized.transcription.providers.polluted).toBeUndefined();
   });
 
   test("falls back cleanly for malformed stored data", () => {

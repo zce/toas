@@ -86,10 +86,6 @@ export function synthesizeCue(kind, style) {
 
   const sampleCount = Math.ceil(RATE * cueDurationMs(kind, style) / 1000)
   const mixBuffer = new Float32Array(sampleCount)
-  const envelope = (t, duration, invAttack, invRelease) => {
-    const env = Math.min(t * invAttack, (duration - t) * invRelease)
-    return env > 1 ? 1 : env < 0 ? 0 : env
-  }
 
   // Tone-outer loop visits only each tone's active [startIdx, endIdx) window
   // and computes triangle waves algebraically (exact match to 2/pi * asin(sin)).
@@ -109,7 +105,12 @@ export function synthesizeCue(kind, style) {
         const cycles = startHz * toneTime + sweep * toneTime * toneTime
         const f = cycles - Math.floor(cycles)
         const wave = f < 0.25 ? 4 * f : f < 0.75 ? 2 - 4 * f : 4 * f - 4
-        mixBuffer[i] += wave * volume * envelope(toneTime, duration, invAttack, invRelease)
+        const aEnv = toneTime * invAttack
+        const rEnv = (duration - toneTime) * invRelease
+        let env = aEnv < rEnv ? aEnv : rEnv
+        if (env > 1) env = 1
+        else if (env < 0) env = 0
+        mixBuffer[i] += wave * volume * env
       }
     } else if (sweep === 0) {
       // Constant-frequency sine via Float64 phasor rotation (2 trig calls total per tone).
@@ -125,7 +126,12 @@ export function synthesizeCue(kind, style) {
       for (let i = idx; i < endIdx; i++) {
         const toneTime = i * INV_RATE - delay
         if (toneTime >= duration) break
-        mixBuffer[i] += s * volume * envelope(toneTime, duration, invAttack, invRelease)
+        const aEnv = toneTime * invAttack
+        const rEnv = (duration - toneTime) * invRelease
+        let env = aEnv < rEnv ? aEnv : rEnv
+        if (env > 1) env = 1
+        else if (env < 0) env = 0
+        mixBuffer[i] += s * volume * env
         const ns = s * cosW + c * sinW
         const nc = c * cosW - s * sinW
         s = ns
@@ -136,7 +142,12 @@ export function synthesizeCue(kind, style) {
         const toneTime = i * INV_RATE - delay
         if (toneTime < 0 || toneTime >= duration) continue
         const angle = TAU * (startHz * toneTime + sweep * toneTime * toneTime)
-        mixBuffer[i] += Math.sin(angle) * volume * envelope(toneTime, duration, invAttack, invRelease)
+        const aEnv = toneTime * invAttack
+        const rEnv = (duration - toneTime) * invRelease
+        let env = aEnv < rEnv ? aEnv : rEnv
+        if (env > 1) env = 1
+        else if (env < 0) env = 0
+        mixBuffer[i] += Math.sin(angle) * volume * env
       }
     }
   }

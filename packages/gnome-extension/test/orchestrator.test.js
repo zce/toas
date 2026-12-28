@@ -78,9 +78,28 @@ test('recording settings reach the recorder factory and monitor is pinned at beg
   expectEqual(received.sampleRate, 48000)
   expectEqual(received.minimumDurationMs, 600)
   expectEqual(received.recordingsDirectory, '/tmp/fake-recordings')
+  expectEqual(received.persistToDisk, true)
   expectEqual(overlay.monitors, [2])
   orchestrator.cancel()
   orchestrator.destroy()
+})
+
+test('private mode and recording-limit 0 disable disk persistence', () => {
+  for (const values of [{ 'private-mode': true }, { 'recording-limit': 0 }]) {
+    let received = null
+    const { orchestrator } = makeOrchestrator({
+      settings: new FakeSettings(values),
+      recorderFactory: options => {
+        received = options
+        return new FakeRecorder()
+      }
+    })
+
+    orchestrator.begin()
+    expectEqual(received.persistToDisk, false)
+    orchestrator.cancel()
+    orchestrator.destroy()
+  }
 })
 
 test('normal live voice input records, processes through refine stage, persists, and delivers once', async () => {

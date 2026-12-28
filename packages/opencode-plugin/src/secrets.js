@@ -1,6 +1,6 @@
 // OpenCode Secrets keys may only contain [A-Za-z0-9._-] and cannot include
 // slashes, while Core addresses secrets as providers/<id>/<field>. Encode each
-// component reversibly into a keychain-safe name and keep Core keys in memory.
+// component into a stable keychain-safe name and keep Core keys in memory.
 
 import { secretKey as coreSecretKey } from "../../core/process.js";
 

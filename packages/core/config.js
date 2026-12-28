@@ -75,11 +75,8 @@ export function selectTranscriptionProvider(config, providerId, providerRegistry
 }
 
 // Projects normalized product config onto Core's ({ providers, primary, refine })
-// execution contract. Hosts supply environment fallbacks and secret-field policy.
-export function toCoreConfig(config, providers, {
-  envValue = null,
-  excludeSecretSelectionValues = false
-} = {}) {
+// execution contract. Hosts supply environment fallbacks.
+export function toCoreConfig(config, providers, { envValue = null } = {}) {
   const coreProviders = {}
   const transcriptionId = config.transcription?.provider
   const transcriptionProvider = providers.get(transcriptionId)
@@ -105,7 +102,7 @@ export function toCoreConfig(config, providers, {
     }
   }
   for (const [key, value] of Object.entries(record)) {
-    if (!providerFieldKeys.has(key) && !(excludeSecretSelectionValues && secretFieldKeys.has(key))) {
+    if (!providerFieldKeys.has(key) && !secretFieldKeys.has(key)) {
       selectionValues[key] = value
     }
   }
@@ -151,13 +148,9 @@ function validProvider(id, providerRegistry, input, instructions = false) {
 
 function copyObjectMap(value) {
   if (!isObject(value)) return {}
-  const out = {}
-  for (const key in value) {
-    if (!Object.hasOwn(value, key)) continue
-    const v = value[key]
-    out[key] = isObject(v) ? { ...v } : {}
-  }
-  return out
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, isObject(item) ? { ...item } : {}])
+  )
 }
 
 export function isObject(value) {

@@ -3,16 +3,12 @@
 import GLib from 'gi://GLib'
 
 import {
-  DEFAULT_REFINE_INSTRUCTIONS,
   isObject,
   nonEmpty,
   normalizeProcessingConfig,
-  providerIdsFor,
-  refineProviderIdFor,
-  selectTranscriptionProvider,
   toCoreConfig as projectCoreConfig
 } from '../core/config.js'
-import { createProcessor, processingError, resolveSelection, secretKey } from '../core/process.js'
+import { resolveSelection, runConnectionStep, secretKey } from '../core/process.js'
 import { createSilentWav } from '../core/wav.js'
 import { SoupHttpTransport } from './transport.js'
 
@@ -131,37 +127,25 @@ export function activeEnvVar(names = []) {
 
 // Verifies one configured step by calling its real Processor once.
 export async function runConnectionTest({ settings, providers, role }) {
-  if (role !== 'primary' && role !== 'refine') {
-    throw processingError('configuration', `Unknown connection test role: ${String(role)}`)
-  }
   const config = snapshotProcessingConfig(settings, providers)
   const secrets = snapshotProviderSecrets(settings, providers)
-  if (role === 'refine' && !config.refine.enabled) {
-    throw processingError('configuration', 'Enable Refine first.')
-  }
-
-  const selection = role === 'primary'
-    ? config.primary
-    : { provider: config.refine.provider, values: config.refine.values }
-  const resolved = resolveSelection({
-    providers,
-    selection,
-    providerValues: config.providers?.[selection.provider] || {},
-    role,
-    secrets
-  })
-
   const transport = new SoupHttpTransport({ timeoutMs: 10000 })
   try {
-    const processor = createProcessor({ resolved, secrets, runtime: { transport, clock: { now: () => 0 } } })
-    const input = role === 'primary'
-      ? { kind: 'audio', base64: silenceWavBase64(16000), mimeType: 'audio/wav', sampleRate: 16000, durationMs: 250 }
-      : { kind: 'text', text: 'Reply with OK.' }
-    try {
-      await processor.process({ input, context: { text: '' }, instructions: role === 'refine' ? config.refine.instructions || '' : null, signal: null })
-    } catch (error) {
-      if (error.category !== 'no-text') throw error
-    }
+    await runConnectionStep({
+      role,
+      config,
+      providers,
+      secrets,
+      signal: null,
+      runtime: { transport, clock: { now: () => 0 } },
+      audioInput: {
+        kind: 'audio',
+        base64: silenceWavBase64(16000),
+        mimeType: 'audio/wav',
+        sampleRate: 16000,
+        durationMs: 250
+      }
+    })
   } finally {
     transport.destroy()
   }

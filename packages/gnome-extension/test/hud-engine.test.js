@@ -700,8 +700,8 @@ test('every theme keeps reduced-motion fields stable and voice-responsive', () =
     r.paint(ctx(), RECORD_WIDTH, HUD_DESIGN_HEIGHT, voiced)
     const frame = r._frame
     const state = r._themeState
-    const fieldA = new Float32Array(frame.dots.length)
-    const fieldB = new Float32Array(frame.dots.length)
+    const fieldA = new Float32Array(frame.grid.power.length)
+    const fieldB = new Float32Array(frame.grid.power.length)
     frame.reduced = true
     frame.env = 0.6
     frame.energy = 0.4
@@ -709,7 +709,6 @@ test('every theme keeps reduced-motion fields stable and voice-responsive', () =
     frame.dt = 0.2
     frame.time = 1
     frame.stage = 'recording'
-    frame.mode = 'recording'
     theme.fillField('recording', frame, state, fieldA)
     frame.dt = 0.2
     frame.time = 2
@@ -720,7 +719,6 @@ test('every theme keeps reduced-motion fields stable and voice-responsive', () =
     frame.dt = 0.2
     frame.time = 3
     frame.stage = 'busy'
-    frame.mode = 'flow'
     frame.patternTime = 0.3
     theme.fillField('flow', frame, state, fieldA)
     frame.dt = 0.2

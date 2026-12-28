@@ -329,27 +329,9 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
 
     const selectionFields = provider?.manifest?.selectionFields || []
     const modelField = selectionFields.find(field => field.key === 'model')
-    if (modelField) {
-      const defaultModel = String(provider.manifest.defaults?.audio?.[modelField.key] ?? '')
-      transcriptionDetailRows.push(buildEntryRow({
-        title: modelField.label,
-        text: String(entry[modelField.key] ?? defaultModel),
-        placeholder: defaultModel,
-        onChanged: text => {
-          entry[modelField.key] = text
-          scheduleSaveConfig(true)
-          connection.reset()
-        }
-      }))
-    }
-
-    transcriptionDetailRows.push(connection.row)
-
-    const advancedRows = []
-    for (const field of selectionFields) {
-      if (field.key === 'model') continue
+    const selectionEntryRow = field => {
       const defaultValue = String(provider.manifest.defaults?.audio?.[field.key] ?? '')
-      advancedRows.push(buildEntryRow({
+      return buildEntryRow({
         title: field.label,
         text: String(entry[field.key] ?? defaultValue),
         placeholder: defaultValue,
@@ -358,7 +340,15 @@ export function buildProcessingPage(settings, providers, { onToast = null } = {}
           scheduleSaveConfig(true)
           connection.reset()
         }
-      }))
+      })
+    }
+    if (modelField) transcriptionDetailRows.push(selectionEntryRow(modelField))
+
+    transcriptionDetailRows.push(connection.row)
+
+    const advancedRows = []
+    for (const field of selectionFields) {
+      if (field.key !== 'model') advancedRows.push(selectionEntryRow(field))
     }
 
     const endpointField = provider?.manifest?.fields?.find(field => field.key === 'endpoint' && field.type === 'url')

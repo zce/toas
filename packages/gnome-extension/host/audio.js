@@ -85,7 +85,6 @@ export class AudioRecorder {
     this._levelBuffer = new Uint8Array(this._chunkBytes)
     this._levelBufferSize = 0
     this._chunks = null
-    this._output = null
     this._outcome = null
     this._captureEnabled = !captureInitiallyMuted
   }
@@ -116,7 +115,6 @@ export class AudioRecorder {
     this._levelBufferSize = 0
     this._totalBytes = 0
     this._chunks = []
-    this._output = null
     this._stream = this._process.get_stdout_pipe()
     this._readCancellable = new Gio.Cancellable()
     this._readPromise = this._readLoop()
@@ -189,26 +187,17 @@ export class AudioRecorder {
     const path = this._path
     const sampleRate = this._sampleRate
     const totalBytes = this._totalBytes
-    let wavBytes = null
+    const wavBytes = assembleWav(this._chunks ?? [], totalBytes, sampleRate)
+    this._chunks = null
     let persistPromise = null
     let persistCancellable = null
-
-    if (this._output) {
-      this._output.seek(0, GLib.SeekType.SET, null)
-      this._output.write_all(wavHeader(totalBytes, sampleRate), null)
-      this._output.close(null)
-      this._output = null
-    } else if (this._chunks) {
-      wavBytes = assembleWav(this._chunks, totalBytes, sampleRate)
-      this._chunks = null
-      if (this._persistToDisk && path) {
-        persistCancellable = new Gio.Cancellable()
-        persistPromise = persistWavAsync(path, wavBytes, persistCancellable)
-        // Mark handled so an early disk error never logs an unhandled rejection
-        // while network processing runs in parallel; callers awaiting
-        // persistPromise still observe the real rejection.
-        persistPromise.catch(() => {})
-      }
+    if (this._persistToDisk && path) {
+      persistCancellable = new Gio.Cancellable()
+      persistPromise = persistWavAsync(path, wavBytes, persistCancellable)
+      // Mark handled so an early disk error never logs an unhandled rejection
+      // while network processing runs in parallel; callers awaiting
+      // persistPromise still observe the real rejection.
+      persistPromise.catch(() => {})
     }
 
     this._id = this._path = null
@@ -220,9 +209,9 @@ export class AudioRecorder {
       mimeType: 'audio/wav',
       sampleRate,
       channels: 1,
-      durationMs
+      durationMs,
+      bytes: wavBytes
     }
-    if (wavBytes) recording.bytes = wavBytes
     if (persistPromise) {
       recording.persistPromise = persistPromise
       recording.persistCancellable = persistCancellable
@@ -245,12 +234,8 @@ export class AudioRecorder {
       }
       if (!acceptAtRead || !this._captureEnabled) continue
 
-      if (this._output) {
-        this._output.write_all(data, null)
-      } else {
-        this._chunks ??= []
-        this._chunks.push(data)
-      }
+      this._chunks ??= []
+      this._chunks.push(data)
       this._totalBytes += data.length
       this._appendLevelData(data)
     }
@@ -305,8 +290,6 @@ export class AudioRecorder {
 
   _discardCapture() {
     this._chunks = null
-    try { this._output?.close(null) } catch { /* closed */ }
-    this._output = null
     if (!this._path) return
     try {
       Gio.File.new_for_path(this._path).delete(null)

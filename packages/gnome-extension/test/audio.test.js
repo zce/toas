@@ -80,8 +80,6 @@ test('recording ids are UTC timestamps that advance across milliseconds', () => 
 
 test('muted capture drops cue-period PCM and unmute resumes writing', async () => {
   const value = recorder({ captureInitiallyMuted: true })
-  const writes = []
-  value._output = { write_all: data => writes.push(data.length) }
   value._totalBytes = 0
   let count = 0
   const bytes = new Uint8Array(value._chunkBytes)
@@ -93,19 +91,17 @@ test('muted capture drops cue-period PCM and unmute resumes writing', async () =
   }
   await value._readLoop()
   expectEqual(value._totalBytes, 0)
-  expectEqual(writes.length, 0)
+  expectEqual(value._chunks, null)
 
   value.unmute()
   count = 0
   await value._readLoop()
   expectEqual(value._totalBytes, bytes.length)
-  expectEqual(writes.length, 1)
+  expectEqual(value._chunks.length, 1)
 })
 
 test('a read requested before the sound gate opens is never accepted later', async () => {
   const value = recorder({ captureInitiallyMuted: true })
-  const writes = []
-  value._output = { write_all: data => writes.push(data.length) }
   value._totalBytes = 0
   const data = new Uint8Array(value._chunkBytes)
   let release
@@ -125,17 +121,14 @@ test('a read requested before the sound gate opens is never accepted later', asy
   release()
   await reading
   expectEqual(value._totalBytes, 0)
-  expectEqual(writes, [])
+  expectEqual(value._chunks, null)
 })
 
 test('stop preserves buffered tail PCM in the completed WAV', async () => {
   const value = recorder({ minimumDurationMs: 200 })
   const captured = new Uint8Array(value._chunkBytes).fill(0x11)
   const tail = new Uint8Array(value._chunkBytes).fill(0x22)
-  const output = Gio.MemoryOutputStream.new_resizable()
-  output.write_all(new Uint8Array(44), null)
-  output.write_all(captured, null)
-  value._output = output
+  value._chunks = [captured]
   value._totalBytes = captured.length
   let signalled = false
   let releaseTail
@@ -159,13 +152,13 @@ test('stop preserves buffered tail PCM in the completed WAV', async () => {
 
   const pending = value.stop()
   expectEqual(signalled, true)
-  expectEqual(output.is_closed(), false)
+  expectEqual(value._chunks.length, 1)
   releaseTail()
   const outcome = await pending
   expectEqual(outcome.kind, 'ok')
   expectEqual(outcome.recording.durationMs, 200)
   expectEqual(value._captureEnabled, false)
-  const wav = output.steal_as_bytes().get_data()
+  const wav = outcome.recording.bytes
   const header = new DataView(wav.buffer, wav.byteOffset, wav.byteLength)
   expectEqual(header.getUint32(40, true), captured.length + tail.length)
   expectEqual(Array.from(wav.slice(44)), [...captured, ...tail])
@@ -175,12 +168,12 @@ test('short capture returns short-tap and discards partial file', async () => {
   const value = recorder({ minimumDurationMs: 600 })
   value._process = { send_signal: () => {} }
   value._readPromise = Promise.resolve()
-  value._output = Gio.MemoryOutputStream.new_resizable()
+  value._chunks = []
   value._totalBytes = 3200 // 100ms at 16 kHz
 
   const outcome = await value.stop()
   expectEqual(outcome, { kind: 'short-tap', durationMs: 100 })
-  expectEqual(value._output, null)
+  expectEqual(value._chunks, null)
 })
 
 test('stalled pw-record is terminated and its partial recording discarded', async () => {
@@ -196,8 +189,7 @@ test('stalled pw-record is terminated and its partial recording discarded', asyn
   value._readPromise = new Promise(resolve => {
     cancellable.connect(resolve)
   })
-  value._output = Gio.MemoryOutputStream.new_resizable()
-  value._output.write_all(new Uint8Array(44), null)
+  value._chunks = [new Uint8Array(64)]
   value._totalBytes = 32000
 
   const outcome = await value.stop()
@@ -205,7 +197,7 @@ test('stalled pw-record is terminated and its partial recording discarded', asyn
   expectEqual(forced, true)
   expectEqual(outcome.kind, 'capture-failure')
   expectEqual(outcome.error.message, 'Audio capture did not stop within 3 seconds')
-  expectEqual(value._output, null)
+  expectEqual(value._chunks, null)
 })
 
 test('in-memory capture assembles valid WAV, persists asynchronously when enabled, and stays zero-disk when disabled', async () => {

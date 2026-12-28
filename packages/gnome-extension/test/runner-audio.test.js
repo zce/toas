@@ -4,7 +4,7 @@ import GLib from 'gi://GLib'
 
 import { CoreRunner } from '../host/runner.js'
 import { AttemptSignal } from '../host/transport.js'
-import { expectEqual, expectTruthy, run, test } from './harness.js'
+import { expectEqual, expectThrown, expectTruthy, run, test } from './harness.js'
 
 test('audio loading succeeds and refuses a cancelled attempt', async () => {
   const directory = GLib.dir_make_tmp('toas-runner-test-XXXXXX')
@@ -52,16 +52,34 @@ test('in-memory recording bytes bypass disk I/O and release buffer after encodin
   }
 })
 
+test('audio loading rejects recordings over the upload limit', async () => {
+  const runner = new CoreRunner({ settings: {} })
+  try {
+    const threw = await expectThrown(() =>
+      runner._loadAudio({
+        bytes: new Uint8Array(25 * 1024 * 1024 + 1),
+        mimeType: 'audio/wav',
+        sampleRate: 16000,
+        durationMs: 1000
+      }, null)
+    )
+    expectEqual(threw.message, 'Recording exceeds the 25 MB upload limit')
+  } finally {
+    runner.destroy()
+  }
+})
+
 test('primaryReady caches readiness and invalidates on processing-config or provider-secrets changes', () => {
   const listeners = new Map()
   let nextId = 1
   let getConfigReads = 0
+  let configText = '{}'
   const secrets = {}
   const settings = {
     get_string(key) {
       if (key === 'processing-config') {
         getConfigReads++
-        return '{}'
+        return configText
       }
       return ''
     },
@@ -91,6 +109,42 @@ test('primaryReady caches readiness and invalidates on processing-config or prov
     }
     expectEqual(runner.primaryReady(), true)
     expectTruthy(getConfigReads > afterFirst, 'secret change must invalidate cached readiness')
+
+    const readsBeforeConfigChange = getConfigReads
+    configText = JSON.stringify({ transcription: { provider: 'mimo', providers: { mimo: {} } } })
+    for (const { signal, cb } of listeners.values()) {
+      if (signal === 'changed::processing-config') cb()
+    }
+    expectEqual(runner.primaryReady(), false)
+    expectTruthy(
+      getConfigReads > readsBeforeConfigChange,
+      'config change must invalidate cached readiness'
+    )
+  } finally {
+    runner.destroy()
+    expectEqual(listeners.size, 0, 'destroy must disconnect settings listeners')
+  }
+})
+
+test('primaryReady works without cache when settings cannot notify', () => {
+  let reads = 0
+  const settings = {
+    get_string(key) {
+      if (key === 'processing-config') {
+        reads++
+        return '{}'
+      }
+      return ''
+    },
+    get_value(key) {
+      return key === 'provider-secrets' ? GLib.Variant.new('a{ss}', {}) : null
+    }
+  }
+  const runner = new CoreRunner({ settings })
+  try {
+    expectEqual(runner.primaryReady(), false)
+    expectEqual(runner.primaryReady(), false)
+    expectEqual(reads, 2)
   } finally {
     runner.destroy()
   }

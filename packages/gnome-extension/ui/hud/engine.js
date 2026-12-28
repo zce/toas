@@ -192,23 +192,6 @@ function flowLight(x, flowOffset) {
   return Math.exp(-d * d * INV_7_SQ)
 }
 
-function pulseLight(x, elapsed, width) {
-  const halfWidth = width * 0.5
-  const d = Math.abs(x)
-  let light = 0
-  let age = elapsed % WORK_PERIOD
-  const limit = halfWidth + 12
-  const maxAge = elapsed + 1e-4
-  while (age * PULSE_SPEED < limit && age <= maxAge) {
-    const radius = age * PULSE_SPEED
-    const fade = smoothstep(0, RING_BIRTH, age) * (1 - 0.6 * smoothstep(0.3 * halfWidth, halfWidth, radius))
-    const dr = d - radius
-    light += Math.exp(-dr * dr * INV_6_SQ) * fade
-    age += WORK_PERIOD
-  }
-  return light > 1 ? 1 : light
-}
-
 const FRAME_MATH = Object.freeze({
   clamp,
   clamp01,
@@ -577,7 +560,6 @@ const LETTERS = {
 // Row-only constants: y geometry is independent of capsule width.
 const ROW_Y = new Float32Array(ROWS)
 const ROW_CY = new Float32Array(ROWS)
-const ROW_V = new Float32Array(ROWS)
 const ROW_DIST = new Float32Array(ROWS)
 const ROW_IDLE_ALPHA = new Float32Array(ROWS)
 {
@@ -589,38 +571,9 @@ const ROW_IDLE_ALPHA = new Float32Array(ROWS)
     const cy = py - halfH
     ROW_Y[row] = py
     ROW_CY[row] = cy
-    ROW_V[row] = cy / halfH
     ROW_DIST[row] = Math.abs(row - mid)
     ROW_IDLE_ALPHA[row] = 0.077 * (1 - 0.65 * smooth(Math.abs(cy) / halfH))
   }
-}
-
-function buildLazyDots(grid) {
-  const { width, cols, colX, colCenter, colU, colXNorm, edge } = grid
-  const dots = new Array(cols * ROWS)
-  for (let col = 0; col < cols; col++) {
-    const px = colX[col]
-    const cx = colCenter[col]
-    const u = colU[col]
-    const xNorm = colXNorm[col]
-    const base = col * ROWS
-    for (let row = 0; row < ROWS; row++) {
-      const n = base + row
-      dots[n] = {
-        x: px,
-        y: ROW_Y[row],
-        cx,
-        cy: ROW_CY[row],
-        u,
-        v: ROW_V[row],
-        xNorm,
-        row,
-        col,
-        mask: edge[n]
-      }
-    }
-  }
-  return dots
 }
 
 function clearGridState(grid) {
@@ -642,7 +595,6 @@ function populateGeometry(grid, width) {
     grid._colXBuf = new Float32Array(capCols)
     grid._colCenterBuf = new Float32Array(capCols)
     grid._colUBuf = new Float32Array(capCols)
-    grid._colXNormBuf = new Float32Array(capCols)
     grid._colRowStartBuf = new Uint8Array(capCols)
     grid._colRowEndBuf = new Uint8Array(capCols)
     grid._edgeBuf = new Float32Array(capSize)
@@ -659,7 +611,6 @@ function populateGeometry(grid, width) {
   grid.colX = grid._colXBuf.subarray(0, cols)
   grid.colCenter = grid._colCenterBuf.subarray(0, cols)
   grid.colU = grid._colUBuf.subarray(0, cols)
-  grid.colXNorm = grid._colXNormBuf.subarray(0, cols)
   grid.colRowStart = grid._colRowStartBuf.subarray(0, cols)
   grid.colRowEnd = grid._colRowEndBuf.subarray(0, cols)
   grid.edge = grid._edgeBuf.subarray(0, size)
@@ -672,12 +623,10 @@ function populateGeometry(grid, width) {
   clearGridState(grid)
   grid.fresh.fill(1)
   grid.lastTime = null
-  grid._dots = null
 
   const colX = grid.colX
   const colCenter = grid.colCenter
   const colU = grid.colU
-  const colXNorm = grid.colXNorm
   const colRowStart = grid.colRowStart
   const colRowEnd = grid.colRowEnd
   const edge = grid.edge
@@ -687,7 +636,6 @@ function populateGeometry(grid, width) {
   const halfH = HUD_DESIGN_HEIGHT / 2
   const halfW = Math.max(1, width / 2)
   const capRadius = (width - HUD_DESIGN_HEIGHT) / 2
-  const invW = 1 / width
 
   for (let col = 0; col < cols; col++) {
     const px = ox + col * HUD_DOT_PITCH
@@ -696,7 +644,6 @@ function populateGeometry(grid, width) {
     colX[col] = px
     colCenter[col] = cx
     colU[col] = cx / halfW
-    colXNorm[col] = px * invW
 
     let rowStart = ROWS
     let rowEnd = 0
@@ -741,7 +688,6 @@ function createGridShell() {
     colX: null,
     colCenter: null,
     colU: null,
-    colXNorm: null,
     colRowStart: null,
     colRowEnd: null,
     edge: null,
@@ -751,12 +697,7 @@ function createGridShell() {
     power: null,
     fresh: null,
     lastTime: null,
-    _dots: null,
-    _braid: null,
-    get dots() {
-      if (!this._dots) this._dots = buildLazyDots(this)
-      return this._dots
-    }
+    _braid: null
   }
 }
 
@@ -817,7 +758,6 @@ export class HudRenderer {
     this._pulseFades = pulseFades
 
     this._frame = {
-      mode: 'recording',
       stage: 'recording',
       width: RECORD_WIDTH,
       height: HUD_DESIGN_HEIGHT,
@@ -828,14 +768,10 @@ export class HudRenderer {
       colX: null,
       colCenter: null,
       colU: null,
-      colXNorm: null,
       colRowStart: null,
       colRowEnd: null,
-      rowY: ROW_Y,
       rowCy: ROW_CY,
       rowDist: ROW_DIST,
-      edge: null,
-      glyph: null,
       time: 0,
       dt: 0,
       timeDelta: 0,
@@ -844,11 +780,9 @@ export class HudRenderer {
       flowOffset: 0,
       reduced: false,
       live: 0,
-      cool: 0,
       env: 0,
       energy: 0,
       syllable: 0,
-      private: false,
       hasFresh: false,
       palette: this._palette,
       signal: null,
@@ -863,14 +797,8 @@ export class HudRenderer {
       _pulseCount: 0,
       _pulseRadii: pulseRadii,
       _pulseFades: pulseFades,
-      get dots() {
-        return this.grid ? this.grid.dots : null
-      },
       historyAt(delay) {
         return this.signal?.historyAt ? this.signal.historyAt(delay) : 0
-      },
-      flowLight(x) {
-        return flowLight(x, this.flowOffset)
       },
       pulseLight(x) {
         const count = this._pulseCount
@@ -887,9 +815,6 @@ export class HudRenderer {
       },
       sweepFront() {
         return this._sweepFront
-      },
-      sweepHead() {
-        return this._sweepHead
       },
       patternLight(pattern, x) {
         if (pattern === 'flow') return flowLight(x, this.flowOffset)
@@ -941,10 +866,13 @@ export class HudRenderer {
   }
 
   _resetVisual() {
-    for (const grid of [...this.cache.values(), this.temporary]) {
-      if (!grid) continue
+    for (const grid of this.cache.values()) {
       clearGridState(grid)
       grid.lastTime = null
+    }
+    if (this.temporary) {
+      clearGridState(this.temporary)
+      this.temporary.lastTime = null
     }
     this._activeGrid = null
     this._lastTime = null
@@ -1044,7 +972,6 @@ export class HudRenderer {
     const patternTime = reduced ? REDUCED_PATTERN_TIME : elapsed
 
     const frame = this._frame
-    frame.mode = mode
     frame.stage = stage
     frame.width = width
     frame.height = HUD_DESIGN_HEIGHT
@@ -1055,11 +982,8 @@ export class HudRenderer {
     frame.colX = colX
     frame.colCenter = colCenter
     frame.colU = grid.colU
-    frame.colXNorm = grid.colXNorm
     frame.colRowStart = colRowStart
     frame.colRowEnd = colRowEnd
-    frame.edge = edge
-    frame.glyph = glyph
     frame.time = time
     frame.dt = dt
     frame.timeDelta = hb
@@ -1068,11 +992,9 @@ export class HudRenderer {
     frame.flowOffset = Number.isFinite(model.flowOffset) ? model.flowOffset : -PROCESS_WIDTH / 2 - 4
     frame.reduced = reduced
     frame.live = live
-    frame.cool = cool
     frame.env = clamp(model.env ?? (recording ? live : 0))
     frame.energy = clamp(model.energy ?? 0)
     frame.syllable = clamp(model.syllable ?? 0)
-    frame.private = isPrivate
     frame.hasFresh = false
     frame.signal = model
     frame.head = grid.head

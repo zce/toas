@@ -31,7 +31,7 @@ function createFakeSecrets({ available = true, initial = {} } = {}) {
 }
 
 describe("secret key mapping", () => {
-  test("produces keychain-safe reversible keys", () => {
+  test("produces stable keychain-safe keys", () => {
     const samples = [
       ["qwen", "key"],
       ["openai-compatible", "key"],
@@ -53,6 +53,11 @@ describe("secret key mapping", () => {
     expect(secretStorageKey("openai-compatible", "key")).toBe(
       "providers.openai-compatible.key"
     );
+    expect(secretStorageKey("provider_with_underscore", "api.key")).toBe(
+      "providers.provider_5fwith_5funderscore.api_2ekey"
+    );
+    expect(secretStorageKey("provider", "a/b")).toBe("providers.provider.a_2fb");
+    expect(secretStorageKey("provider", "_leading")).toBe("providers.provider._5fleading");
     expect(() => secretStorageKey("", "key")).toThrow();
     expect(() => secretStorageKey("qwen", "")).toThrow();
   });

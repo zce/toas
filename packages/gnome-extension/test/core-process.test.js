@@ -176,6 +176,7 @@ test('qwen to openai-compatible: refine runs the configured provider in order', 
   expectEqual(result.trace[0].provider, 'qwen')
   expectEqual(result.trace[1].provider, 'openai-compatible')
   expectEqual(result.trace[1].input, 'text')
+  expectEqual(result.trace[1].usage, { inputTokens: 10, outputTokens: 5, totalTokens: 15 })
   expectEqual(result.warning, null)
 
   expectTruthy(transport.requests[0].body.input.messages.every(m => JSON.stringify(m).indexOf('Refine without changing meaning.') === -1))

@@ -33,10 +33,6 @@ export class SoupHttpTransport {
     return this._soupSession
   }
 
-  set _session(value) {
-    this._soupSession = value
-  }
-
   // Asynchronously warms DNS + TCP + TLS while the user is speaking so the
   // subsequent upload reuses a live pooled connection.
   preconnect(url) {

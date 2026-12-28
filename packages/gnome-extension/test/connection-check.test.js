@@ -9,7 +9,7 @@ import { expectEqual, expectThrown, expectTruthy, run, test } from './harness.js
 // Minimal double standing in for a registered Provider: manifest, pure
 // resolution, and a Processor that records its calls.
 class FakeProvider {
-  constructor({ id, input, reply = { text: 'ok' } }) {
+  constructor({ id, input, reply = { text: 'ok' }, error = null }) {
     this.id = id
     this.manifest = {
       label: id,
@@ -23,6 +23,7 @@ class FakeProvider {
     }
     this.input = input
     this._reply = reply
+    this._error = error
     this.calls = []
   }
 
@@ -57,6 +58,7 @@ class FakeProvider {
     return {
       process: call => {
         this.calls.push(call)
+        if (this._error) throw this._error
         return { ...this._reply }
       }
     }
@@ -185,11 +187,12 @@ test('refine test refuses to run while refine is disabled', async () => {
   expectEqual(threw.category, 'configuration')
 })
 
-test('no-text from silent audio counts as a successful round trip', async () => {
+test('no-text from silent audio counts as a successful primary round trip', async () => {
+  const noText = Object.assign(new Error('No speech was recognized'), { category: 'no-text' })
   const silent = new FakeProvider({
     id: 'primary-audio',
     input: 'audio',
-    reply: { text: '' }
+    error: noText
   })
   const config = {
     transcription: {
@@ -205,6 +208,23 @@ test('no-text from silent audio counts as a successful round trip', async () => 
   })
 
   expectEqual(silent.calls.length, 1)
+})
+
+test('refine no-text response fails the connection test', async () => {
+  const noText = Object.assign(new Error('No text returned from refine processing'), { category: 'no-text' })
+  const refine = new FakeProvider({ id: 'refine-text', input: 'text', error: noText })
+  const threw = await expectThrown(() =>
+    runTest({
+      providers: new Map([
+        ['primary-audio', new FakeProvider({ id: 'primary-audio', input: 'audio' })],
+        ['refine-text', refine]
+      ]),
+      role: 'refine'
+    })
+  )
+
+  expectEqual(threw.category, 'no-text')
+  expectEqual(refine.calls.length, 1)
 })
 
 test('configuration issues surface as errors, not fake success', async () => {
