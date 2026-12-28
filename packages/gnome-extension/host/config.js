@@ -8,6 +8,8 @@ import { wavHeader } from './wav.js'
 
 export const REFINE_PROVIDER_ID = 'openai-compatible'
 
+const SILENCE_WAV_BASE64_CACHE = new Map()
+
 export const DEFAULT_REFINE_INSTRUCTIONS = `Refine the speech transcript into concise, natural written text.
 
 Core rule: improve how the message is expressed without changing what the speaker means.
@@ -34,7 +36,8 @@ Output only the refined text, without quotation marks, code fences, labels, or c
 export function readProcessingConfig(settings, providerRegistry) {
   let stored = null
   try {
-    stored = JSON.parse(settings.get_string('processing-config') || '{}')
+    const raw = settings.get_string('processing-config')
+    if (raw) stored = JSON.parse(raw)
   } catch {
     // Broken JSON falls back cleanly to product defaults.
   }
@@ -54,29 +57,42 @@ export function selectTranscriptionProvider(config, providerId, providerRegistry
 export function normalizeProcessingConfig(stored, providerRegistry) {
   const source = isObject(stored) ? stored : {}
   const provider = validProvider(source.transcription?.provider, providerRegistry, 'audio')
-    ?? providerIdsFor(providerRegistry, 'audio')[0] ?? null
+    ?? firstProviderIdFor(providerRegistry, 'audio')
   const providersMap = copyObjectMap(source.transcription?.providers)
   if (provider) ensureTranscriptionEntry(providersMap, provider, providerRegistry)
 
+  const refine = source.refine
   return {
     transcription: { provider, providers: providersMap },
     refine: {
-      enabled: Boolean(source.refine?.enabled),
-      baseUrl: typeof source.refine?.baseUrl === 'string' ? source.refine.baseUrl : '',
-      model: typeof source.refine?.model === 'string' ? source.refine.model : '',
-      reasoningEffort: source.refine?.reasoningEffort === 'none' ? 'none' : 'default',
-      instructions: typeof source.refine?.instructions === 'string' ? source.refine.instructions : DEFAULT_REFINE_INSTRUCTIONS,
-      onError: source.refine?.onError === 'abort' ? 'abort' : 'fallback'
+      enabled: Boolean(refine?.enabled),
+      baseUrl: typeof refine?.baseUrl === 'string' ? refine.baseUrl : '',
+      model: typeof refine?.model === 'string' ? refine.model : '',
+      reasoningEffort: refine?.reasoningEffort === 'none' ? 'none' : 'default',
+      instructions: typeof refine?.instructions === 'string' ? refine.instructions : DEFAULT_REFINE_INSTRUCTIONS,
+      onError: refine?.onError === 'abort' ? 'abort' : 'fallback'
     }
   }
 }
 
 export function providerIdsFor(providerRegistry, input, instructions = false) {
-  return [...providerRegistry].filter(([, p]) => p.supports(input, { instructions })).map(([id]) => id)
+  const ids = []
+  for (const [id, p] of providerRegistry) {
+    if (p.supports(input, { instructions })) ids.push(id)
+  }
+  return ids
+}
+
+function firstProviderIdFor(providerRegistry, input, instructions = false) {
+  if (!providerRegistry) return null
+  for (const [id, p] of providerRegistry) {
+    if (p.supports(input, { instructions })) return id
+  }
+  return null
 }
 
 export function refineProviderIdFor(providerRegistry) {
-  return (providerRegistry ? providerIdsFor(providerRegistry, 'text', true)[0] : null) ?? REFINE_PROVIDER_ID
+  return firstProviderIdFor(providerRegistry, 'text', true) ?? REFINE_PROVIDER_ID
 }
 
 // Projects persisted product config onto Core's ({ providers, primary, refine }) contract.
@@ -136,10 +152,26 @@ export function snapshotProcessingConfig(settings, providers) {
   return toCoreConfig(readProcessingConfig(settings, providers), providers, { resolveEnv: true })
 }
 
+export function resolveActiveEndpoints(coreConfig, providers) {
+  const urls = []
+  const addFor = providerId => {
+    const provider = providers.get(providerId)
+    const urlField = provider?.manifest?.fields?.find(field => field.type === 'url')
+    if (!urlField) return
+    const url = nonEmpty(coreConfig.providers?.[providerId]?.[urlField.key]) || nonEmpty(urlField.default)
+    if (url) urls.push(url)
+  }
+  if (coreConfig.primary?.provider) addFor(coreConfig.primary.provider)
+  if (coreConfig.refine?.enabled && coreConfig.refine?.provider) addFor(coreConfig.refine.provider)
+  return urls
+}
+
 export function snapshotProviderSecrets(settings, providers) {
   const secrets = {}
-  for (const [key, value] of Object.entries(readStoredSecretsMap(settings))) {
-    const trimmed = nonEmpty(value)
+  const stored = readStoredSecretsMap(settings)
+  for (const key in stored) {
+    if (!Object.hasOwn(stored, key)) continue
+    const trimmed = nonEmpty(stored[key])
     if (trimmed) secrets[key] = trimmed
   }
   for (const [providerId, provider] of providers) {
@@ -160,7 +192,7 @@ export function readProviderSecret(settings, providerId, fieldKey) {
 }
 
 export function writeProviderSecret(settings, providerId, fieldKey, value) {
-  const stored = readStoredSecretsMap(settings)
+  const stored = { ...readStoredSecretsMap(settings) }
   const key = secretKey(providerId, fieldKey)
   const trimmed = nonEmpty(value)
   if (trimmed) stored[key] = trimmed
@@ -246,16 +278,21 @@ function validProvider(id, providerRegistry, input, instructions = false) {
 }
 
 function copyObjectMap(value) {
-  return isObject(value)
-    ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, isObject(v) ? { ...v } : {}]))
-    : {}
+  if (!isObject(value)) return {}
+  const out = {}
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue
+    const v = value[key]
+    out[key] = isObject(v) ? { ...v } : {}
+  }
+  return out
 }
 
 function readStoredSecretsMap(settings) {
   if (typeof settings?.get_value !== 'function') return {}
   try {
     const raw = settings.get_value('provider-secrets')?.deep_unpack()
-    return isObject(raw) ? { ...raw } : {}
+    return isObject(raw) ? raw : {}
   } catch {
     return {}
   }
@@ -270,8 +307,12 @@ function nonEmpty(value) {
 }
 
 function silenceWavBase64(sampleRate) {
+  let cached = SILENCE_WAV_BASE64_CACHE.get(sampleRate)
+  if (cached) return cached
   const dataBytes = Math.floor(sampleRate * 0.25) * 2
   const wav = new Uint8Array(44 + dataBytes)
   wav.set(wavHeader(dataBytes, sampleRate))
-  return GLib.base64_encode(wav)
+  cached = GLib.base64_encode(wav)
+  SILENCE_WAV_BASE64_CACHE.set(sampleRate, cached)
+  return cached
 }

@@ -5,6 +5,9 @@ export const DEFAULT_START_CUE = 'crystal'
 export const DEFAULT_END_CUE = 'tap'
 
 const RATE = 16000
+const INV_RATE = 1 / RATE
+const TAU = Math.PI * 2
+const IS_LITTLE_ENDIAN = new Uint16Array(new Uint8Array([1, 0]).buffer)[0] === 1
 
 // Each tone: start/end frequency (Hz), duration (s), amplitude,
 // waveform, attack (s), release (s), and start delay (s).
@@ -82,30 +85,92 @@ export function synthesizeCue(kind, style) {
   }
 
   const sampleCount = Math.ceil(RATE * cueDurationMs(kind, style) / 1000)
+  const mixBuffer = new Float32Array(sampleCount)
+
+  // Tone-outer loop visits only each tone's active [startIdx, endIdx) window
+  // and computes triangle waves algebraically (exact match to 2/pi * asin(sin)).
+  for (let p = 0; p < parts.length; p++) {
+    const [startHz, endHz, duration, volume, waveform, attack, release, delay] = parts[p]
+    const startIdx = Math.max(0, Math.ceil(delay * RATE))
+    const endIdx = Math.min(sampleCount, Math.ceil((delay + duration) * RATE))
+    const invAttack = 1 / attack
+    const invRelease = 1 / release
+    const sweep = (endHz - startHz) / (2 * duration)
+    const isTriangle = waveform === 'triangle'
+
+    if (isTriangle) {
+      for (let i = startIdx; i < endIdx; i++) {
+        const toneTime = i * INV_RATE - delay
+        if (toneTime < 0 || toneTime >= duration) continue
+        const cycles = startHz * toneTime + sweep * toneTime * toneTime
+        const f = cycles - Math.floor(cycles)
+        const wave = f < 0.25 ? 4 * f : f < 0.75 ? 2 - 4 * f : 4 * f - 4
+        const aEnv = toneTime * invAttack
+        const rEnv = (duration - toneTime) * invRelease
+        let env = aEnv < rEnv ? aEnv : rEnv
+        if (env > 1) env = 1
+        else if (env < 0) env = 0
+        mixBuffer[i] += wave * volume * env
+      }
+    } else if (sweep === 0) {
+      // Constant-frequency sine via Float64 phasor rotation (2 trig calls total per tone).
+      const omega = TAU * startHz * INV_RATE
+      const cosW = Math.cos(omega)
+      const sinW = Math.sin(omega)
+      let t0 = startIdx * INV_RATE - delay
+      let idx = startIdx
+      while (idx < endIdx && t0 < 0) { idx++; t0 = idx * INV_RATE - delay }
+      const phase0 = TAU * startHz * t0
+      let s = Math.sin(phase0)
+      let c = Math.cos(phase0)
+      for (let i = idx; i < endIdx; i++) {
+        const toneTime = i * INV_RATE - delay
+        if (toneTime >= duration) break
+        const aEnv = toneTime * invAttack
+        const rEnv = (duration - toneTime) * invRelease
+        let env = aEnv < rEnv ? aEnv : rEnv
+        if (env > 1) env = 1
+        else if (env < 0) env = 0
+        mixBuffer[i] += s * volume * env
+        const ns = s * cosW + c * sinW
+        const nc = c * cosW - s * sinW
+        s = ns
+        c = nc
+      }
+    } else {
+      for (let i = startIdx; i < endIdx; i++) {
+        const toneTime = i * INV_RATE - delay
+        if (toneTime < 0 || toneTime >= duration) continue
+        const angle = TAU * (startHz * toneTime + sweep * toneTime * toneTime)
+        const aEnv = toneTime * invAttack
+        const rEnv = (duration - toneTime) * invRelease
+        let env = aEnv < rEnv ? aEnv : rEnv
+        if (env > 1) env = 1
+        else if (env < 0) env = 0
+        mixBuffer[i] += Math.sin(angle) * volume * env
+      }
+    }
+  }
+
   const wav = new Uint8Array(44 + sampleCount * 2)
-  const view = new DataView(wav.buffer)
   wav.set(wavHeader(sampleCount * 2, RATE))
 
-  for (let i = 0; i < sampleCount; i++) {
-    const sampleTime = i / RATE
-    let sample = 0
-
-    for (const [startHz, endHz, duration, volume, waveform, attack, release, delay] of parts) {
-      const toneTime = sampleTime - delay
-      if (toneTime < 0 || toneTime >= duration) {
-        continue
-      }
-
-      const angle = 2 * Math.PI *
-        (startHz * toneTime + (endHz - startHz) * toneTime * toneTime / (2 * duration))
-      const sin = Math.sin(angle)
-      const wave = waveform === 'triangle' ? 2 / Math.PI * Math.asin(sin) : sin
-      const envelope = Math.max(0, Math.min(1, toneTime / attack, (duration - toneTime) / release))
-      sample += wave * volume * envelope
+  if (IS_LITTLE_ENDIAN) {
+    const pcm = new Int16Array(wav.buffer, 44, sampleCount)
+    for (let i = 0; i < sampleCount; i++) {
+      let scaled = mixBuffer[i] * 0.86
+      if (scaled > 1) scaled = 1
+      else if (scaled < -1) scaled = -1
+      pcm[i] = Math.round(scaled * 32767)
     }
-
-    view.setInt16(44 + i * 2,
-      Math.round(Math.max(-1, Math.min(1, sample * .86)) * 32767), true)
+  } else {
+    const view = new DataView(wav.buffer)
+    for (let i = 0; i < sampleCount; i++) {
+      let scaled = mixBuffer[i] * 0.86
+      if (scaled > 1) scaled = 1
+      else if (scaled < -1) scaled = -1
+      view.setInt16(44 + i * 2, Math.round(scaled * 32767), true)
+    }
   }
 
   return wav

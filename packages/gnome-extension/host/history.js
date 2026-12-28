@@ -19,43 +19,115 @@ export function historyFilePath() {
 export function readHistoryFile(path = historyFilePath()) {
   if (!GLib.file_test(path, GLib.FileTest.EXISTS)) return []
   const [, bytes] = GLib.file_get_contents(path)
-  return decoder
-    .decode(bytes)
-    .split('\n')
-    .filter(Boolean)
-    .flatMap(line => {
+  if (!bytes || bytes.length === 0) return []
+  const text = decoder.decode(bytes)
+  const result = []
+  let start = 0
+  const len = text.length
+  while (start < len) {
+    let end = text.indexOf('\n', start)
+    if (end < 0) end = len
+    if (end > start) {
       try {
-        return [JSON.parse(line)]
+        result.push(JSON.parse(text.slice(start, end)))
       } catch {
-        return []
+        // Skip malformed lines cleanly.
       }
-    })
+    }
+    start = end + 1
+  }
+  return result
 }
 
 // Read-only helper for Preferences (e.g., building an AI optimization prompt)
 // without instantiating HistoryStore or touching retention state.
+// Scans backwards from EOF so only the newest `limit` valid JSONL lines are parsed.
 export function readRecentHistory(limit = DEFAULT_PAGE_SIZE, path = historyFilePath()) {
-  const entries = readHistoryFile(path)
-  return entries.slice(-limit).reverse()
+  if (limit <= 0 || !GLib.file_test(path, GLib.FileTest.EXISTS)) return []
+  const [, bytes] = GLib.file_get_contents(path)
+  if (!bytes || bytes.length === 0) return []
+  const text = decoder.decode(bytes)
+  const result = []
+  let end = text.length
+
+  while (end > 0 && result.length < limit) {
+    while (end > 0 && text.charCodeAt(end - 1) === 10) end--
+    if (end <= 0) break
+    const nl = text.lastIndexOf('\n', end - 1)
+    const start = nl < 0 ? 0 : nl + 1
+    if (end > start) {
+      try {
+        result.push(JSON.parse(text.slice(start, end)))
+      } catch {
+        // Skip malformed lines cleanly.
+      }
+    }
+    end = nl
+  }
+  return result
 }
 
 export class HistoryStore {
-  constructor(settings) {
+  constructor(settings, { deferStartupMaintenance = false } = {}) {
     this._settings = settings
     this._entries = null
+    this._version = 0
+    this._dirEnsured = false
+    this._startupDone = false
+    this._startupIdleId = 0
+    this._signalIds = []
     this.stateDirectory = GLib.build_filenamev([GLib.get_user_state_dir(), 'toas'])
     this.recordingsDirectory = GLib.build_filenamev([this.stateDirectory, 'recordings'])
     this._historyPath = GLib.build_filenamev([this.stateDirectory, 'history.jsonl'])
 
+    const onLimitChanged = () => {
+      this._ensureStartupMaintenance()
+      this._pruneSafely()
+    }
+    this._signalIds.push(
+      this._settings.connect('changed::history-limit', onLimitChanged),
+      this._settings.connect('changed::recording-limit', onLimitChanged)
+    )
+
+    if (deferStartupMaintenance) {
+      this._startupIdleId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+        this._startupIdleId = 0
+        this._ensureStartupMaintenance()
+        return GLib.SOURCE_REMOVE
+      })
+    } else {
+      this._ensureStartupMaintenance()
+    }
+  }
+
+  get version() {
+    return this._version
+  }
+
+  ensureReady() {
+    this._ensureStartupMaintenance()
+  }
+
+  _ensureDir() {
+    if (this._dirEnsured) return
     GLib.mkdir_with_parents(this.recordingsDirectory, 0o700)
-    this._settingsChangedId = this._settings.connect('changed', (_settings, key) => {
-      if (key === 'history-limit' || key === 'recording-limit') this._pruneSafely()
-    })
+    this._dirEnsured = true
+  }
+
+  _ensureStartupMaintenance() {
+    if (this._startupDone || !this._settings) return
+    this._startupDone = true
+    if (this._startupIdleId) {
+      GLib.source_remove(this._startupIdleId)
+      this._startupIdleId = 0
+    }
+    this._ensureDir()
     const entries = this._pruneSafely()
     this._removeOrphanedRecordings(entries)
   }
 
   append(entry) {
+    this._ensureStartupMaintenance()
     let retainedEntry = entry
     if (entry.audio?.file && this._settings.get_uint('recording-limit') === 0) {
       this._discardEntryRecording(entry)
@@ -67,6 +139,7 @@ export class HistoryStore {
 
     const { retained, changed } = this._applyLimits(entries)
     this._entries = retained
+    this._version++
 
     if (changed) {
       this._writeEntries(retained)
@@ -85,6 +158,7 @@ export class HistoryStore {
   // Updates an existing voice input in place after a retry while preserving
   // its id and audio metadata.
   update(id, fields) {
+    this._ensureStartupMaintenance()
     const entries = this._entries ?? this.readEntries()
     const index = entries.findIndex(entry => entry.id === id)
     if (index < 0) return null
@@ -103,31 +177,40 @@ export class HistoryStore {
 
     entries[index] = updated
     this._entries = entries
+    this._version++
     this._writeEntries(entries)
     return updated
   }
 
   // Newest-first voice inputs served directly from the in-memory cache.
   list({ limit = DEFAULT_PAGE_SIZE } = {}) {
+    this._ensureStartupMaintenance()
     const entries = this._entries ?? this.readEntries()
-    return entries.slice(-limit).reverse()
+    const start = Math.max(0, entries.length - limit)
+    const out = new Array(entries.length - start)
+    for (let i = entries.length - 1, j = 0; i >= start; i--, j++) {
+      out[j] = entries[i]
+    }
+    return out
   }
 
   resolveAudio(entry) {
     const file = entry?.audio?.file
     if (!file) return { available: false, path: null }
     const path = GLib.build_filenamev([this.recordingsDirectory, file])
-    const exists = GLib.file_test(path, GLib.FileTest.EXISTS) && !GLib.file_test(path, GLib.FileTest.IS_DIR)
+    const exists = GLib.file_test(path, GLib.FileTest.IS_REGULAR)
     return { available: exists, path: exists ? path : null }
   }
 
   clear() {
+    this._ensureStartupMaintenance()
     const entries = this._entries ?? this.readEntries()
     const count = entries.length
     if (GLib.file_test(this._historyPath, GLib.FileTest.EXISTS)) {
       this._writeEntries([])
     }
     this._entries = []
+    this._version++
     this._forEachRecording(name => this.discardRecording({ path: GLib.build_filenamev([this.recordingsDirectory, name]) }))
     return count
   }
@@ -152,7 +235,10 @@ export class HistoryStore {
     try {
       const entries = this._entries ?? this.readEntries()
       const { retained, changed } = this._applyLimits(entries)
-      if (changed) this._writeEntries(retained)
+      if (changed) {
+        this._writeEntries(retained)
+        this._version++
+      }
       this._entries = retained
       return retained
     } catch (error) {
@@ -165,33 +251,41 @@ export class HistoryStore {
   _applyLimits(entries) {
     const historyLimit = this._settings.get_uint('history-limit')
     const dropEntries = Math.max(0, entries.length - historyLimit)
-    for (const entry of entries.slice(0, dropEntries)) {
-      this._discardEntryRecording(entry)
+    for (let i = 0; i < dropEntries; i++) {
+      this._discardEntryRecording(entries[i])
     }
 
-    const retained = entries.slice(dropEntries)
+    const retained = dropEntries > 0 ? entries.slice(dropEntries) : entries
     const recordingLimit = this._settings.get_uint('recording-limit')
-    const withAudio = retained.map((entry, index) => ({ entry, index })).filter(({ entry }) => entry.audio?.file)
-    const dropAudio = Math.max(0, withAudio.length - recordingLimit)
-
-    for (const { entry, index } of withAudio.slice(0, dropAudio)) {
-      this._discardEntryRecording(entry)
-      retained[index] = withoutAudioFile(entry)
+    let audioCount = 0
+    for (let i = 0; i < retained.length; i++) {
+      if (retained[i].audio?.file) audioCount++
     }
 
-    return { retained, changed: dropEntries > 0 || dropAudio > 0 }
+    let dropAudio = Math.max(0, audioCount - recordingLimit)
+    const droppedAnyAudio = dropAudio > 0
+    for (let i = 0; i < retained.length && dropAudio > 0; i++) {
+      if (!retained[i].audio?.file) continue
+      this._discardEntryRecording(retained[i])
+      retained[i] = withoutAudioFile(retained[i])
+      dropAudio--
+    }
+
+    return { retained, changed: dropEntries > 0 || droppedAnyAudio }
   }
 
   // Atomic replacement preserving owner-only (0600) permissions.
   _writeEntries(entries) {
+    this._ensureDir()
     const file = Gio.File.new_for_path(this._historyPath)
     if (entries.length === 0) {
       // GJS marshals an empty Uint8Array as NULL, which g_file_replace_contents rejects.
       file.replace(null, false, Gio.FileCreateFlags.PRIVATE, null).close(null)
       return
     }
-    const contents = `${entries.map(entry => JSON.stringify(entry)).join('\n')}\n`
-    file.replace_contents(encoder.encode(contents), null, false, Gio.FileCreateFlags.PRIVATE, null)
+    const lines = new Array(entries.length)
+    for (let i = 0; i < entries.length; i++) lines[i] = JSON.stringify(entries[i])
+    file.replace_contents(encoder.encode(`${lines.join('\n')}\n`), null, false, Gio.FileCreateFlags.PRIVATE, null)
   }
 
   _discardEntryRecording(entry) {
@@ -201,7 +295,12 @@ export class HistoryStore {
   }
 
   _removeOrphanedRecordings(entries = null) {
-    const referenced = new Set((entries ?? this.readEntries()).map(entry => entry.audio?.file).filter(Boolean))
+    const list = entries ?? this.readEntries()
+    const referenced = new Set()
+    for (let i = 0; i < list.length; i++) {
+      const file = list[i].audio?.file
+      if (file) referenced.add(file)
+    }
     this._forEachRecording(name => {
       if (!referenced.has(name)) {
         this.discardRecording({ path: GLib.build_filenamev([this.recordingsDirectory, name]) })
@@ -210,6 +309,7 @@ export class HistoryStore {
   }
 
   _forEachRecording(callback) {
+    if (!GLib.file_test(this.recordingsDirectory, GLib.FileTest.IS_DIR)) return
     const children = Gio.File.new_for_path(this.recordingsDirectory)
       .enumerate_children(Gio.FILE_ATTRIBUTE_STANDARD_NAME, Gio.FileQueryInfoFlags.NONE, null)
     try {
@@ -223,8 +323,14 @@ export class HistoryStore {
   }
 
   destroy() {
-    if (this._settingsChangedId) this._settings.disconnect(this._settingsChangedId)
-    this._settingsChangedId = 0
+    if (this._startupIdleId) {
+      GLib.source_remove(this._startupIdleId)
+      this._startupIdleId = 0
+    }
+    if (this._settings && this._signalIds.length > 0) {
+      for (const id of this._signalIds) this._settings.disconnect(id)
+    }
+    this._signalIds = []
     this._entries = null
     this._settings = null
   }

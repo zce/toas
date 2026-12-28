@@ -213,4 +213,47 @@ test('startup skips malformed JSONL lines and removes orphaned recordings', () =
   reopened.destroy()
 })
 
+test('deferred startup maintenance avoids eager I/O, executes on first access, and tracks version', () => {
+  const settings = new FakeSettings()
+  const setup = new HistoryStore(settings)
+  setup.clear()
+  setup.append(entry('h1', { audioFile: 'h1.wav' }))
+  const keptWav = makeRecording(setup, 'h1.wav')
+  const orphanWav = makeRecording(setup, 'lazy-orphan.wav')
+  setup.destroy()
+
+  const deferred = new HistoryStore(settings, { deferStartupMaintenance: true })
+  // Construction must not yet touch recordings/ or read history.jsonl.
+  expectEqual(GLib.file_test(orphanWav, GLib.FileTest.EXISTS), true)
+  const v0 = deferred.version
+
+  // First access runs maintenance synchronously (removes orphan and loads entries).
+  expectEqual(deferred.list().map(item => item.id), ['h1'])
+  expectEqual(GLib.file_test(orphanWav, GLib.FileTest.EXISTS), false)
+  expectEqual(GLib.file_test(keptWav, GLib.FileTest.EXISTS), true)
+
+  deferred.append(entry('h2'))
+  expectTruthy(deferred.version > v0)
+  const v1 = deferred.version
+  deferred.update('h2', { status: 'ok', text: 'updated', transcribe: { text: 'updated' } })
+  expectTruthy(deferred.version > v1)
+
+  deferred.clear()
+  deferred.destroy()
+})
+
+test('readRecentHistory backwards scanner returns exact newest-first window across malformed lines', () => {
+  const path = `${tmpRoot}/recent-scan.jsonl`
+  const lines = []
+  for (let i = 0; i < 100; i++) {
+    lines.push(JSON.stringify(entry(`item-${i}`, { text: `msg ${i}` })))
+    if (i === 95) lines.push('{not valid json')
+    if (i === 97) lines.push('')
+  }
+  GLib.file_set_contents(path, `${lines.join('\n')}\n\n`)
+  const recent = readRecentHistory(5, path)
+  expectEqual(recent.map(item => item.id), ['item-99', 'item-98', 'item-97', 'item-96', 'item-95'])
+  Gio.File.new_for_path(path).delete(null)
+})
+
 await run()

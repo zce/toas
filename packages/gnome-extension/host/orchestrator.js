@@ -37,10 +37,18 @@ export class ToasOrchestrator {
   begin() {
     if (this._state !== 'idle') return
 
+    // Finish any deferred startup orphan cleanup before a live recording can
+    // write into recordingsDirectory.
+    this._history.ensureReady?.()
+
     // Private mode is snapshotted at start so flipping it mid-run does not alter retention.
+    const isPrivate = Boolean(this._settings?.get_boolean?.('private-mode'))
+    const recordingLimit = typeof this._settings?.get_uint === 'function'
+      ? this._settings.get_uint('recording-limit')
+      : 1
     const run = {
       time: new Date().toISOString(),
-      private: Boolean(this._settings?.get_boolean?.('private-mode')),
+      private: isPrivate,
       recorder: null,
       recording: null,
       ownsRecording: false,
@@ -61,12 +69,16 @@ export class ToasOrchestrator {
       onError: error => this._failLive(run, 'recording', error),
       sampleRate: resolveSampleRate(this._settings ?? {}),
       minimumDurationMs: resolveMinimumRecordingDuration(this._settings ?? {}),
-      captureInitiallyMuted
+      captureInitiallyMuted,
+      persistToDisk: !isPrivate && recordingLimit > 0
     })
 
     this._run = run
     this._overlay.resetLevels()
     this._transition('recording')
+
+    // Pre-establish TLS/TCP to configured provider endpoints while the user speaks.
+    this._core.warmConnection?.()
 
     const gateMs = this._cues?.play('start') ?? 0
     if (!gateMs && captureInitiallyMuted) run.recorder.unmute()
@@ -136,10 +148,15 @@ export class ToasOrchestrator {
       result = await this._process(run.recording, run)
     } catch (error) {
       if (this._run === run) {
+        await this._awaitPersist(run)
+        if (this._run !== run) return
         this._failLive(run, error.category === 'configuration' ? 'configuration' : 'processing', error)
       }
       return
     }
+    if (this._run !== run) return
+
+    await this._awaitPersist(run)
     if (this._run !== run) return
 
     run.result = result
@@ -172,6 +189,22 @@ export class ToasOrchestrator {
     }
 
     this._transition('idle')
+  }
+
+  async _awaitPersist(run) {
+    const pending = run.recording?.persistPromise
+    if (!pending) return
+    try {
+      await pending
+    } catch (error) {
+      if (run.recording) run.recording.path = null
+      console.warn(`[toas] Could not save recording file: ${error.message}`)
+    } finally {
+      if (run.recording) {
+        run.recording.persistPromise = null
+        run.recording.persistCancellable = null
+      }
+    }
   }
 
   // Retry borrows retained audio, processes it with current config, and
@@ -289,7 +322,7 @@ export class ToasOrchestrator {
   _persistLive(run, status, error = null) {
     if (!run.recording || !run.ownsRecording) return false
     if (run.private) {
-      this._history.discardRecording(run.recording)
+      this._discardOwnedRecording(run.recording)
       run.ownsRecording = false
       return false
     }
@@ -300,7 +333,7 @@ export class ToasOrchestrator {
       return true
     } catch (historyError) {
       console.error(`[toas] Could not save history: ${historyError.message}`)
-      this._history.discardRecording(run.recording)
+      this._discardOwnedRecording(run.recording)
       run.ownsRecording = false
       return false
     }
@@ -326,7 +359,7 @@ export class ToasOrchestrator {
 
     if (run.ownsRecording && run.recording) {
       entry.audio = {
-        file: GLib.path_get_basename(run.recording.path),
+        ...(run.recording.path ? { file: GLib.path_get_basename(run.recording.path) } : {}),
         durationMs: run.recording.durationMs ?? 0,
         sampleRate: run.recording.sampleRate ?? DEFAULT_SAMPLE_RATE
       }
@@ -362,13 +395,38 @@ export class ToasOrchestrator {
     }
   }
 
+  _discardOwnedRecording(recording) {
+    if (!recording) return
+    recording.bytes = null
+    const pending = recording.persistPromise
+    const cancellable = recording.persistCancellable
+    recording.persistPromise = null
+    recording.persistCancellable = null
+    if (cancellable) {
+      try { cancellable.cancel() } catch { /* already done */ }
+    }
+    const history = this._history
+    if (pending) {
+      // Wait for an in-flight async write to settle before unlinking so a race
+      // between cancel and replace_contents_async can never leave an orphan file.
+      pending.then(
+        () => history?.discardRecording(recording),
+        () => history?.discardRecording(recording)
+      )
+      return
+    }
+    history?.discardRecording(recording)
+  }
+
   _finishRun(run) {
     if (!run) return
     this._clearCaptureGate(run)
     try { run.recorder?.destroy() } catch { /* recorder may already be gone */ }
     if (run.ownsRecording && run.recording) {
-      this._history.discardRecording(run.recording)
+      this._discardOwnedRecording(run.recording)
       run.ownsRecording = false
+    } else if (run.recording) {
+      run.recording.bytes = null
     }
     if (this._run === run) this._run = null
   }
