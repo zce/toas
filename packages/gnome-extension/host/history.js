@@ -405,6 +405,15 @@ export function previewText(entry) {
   return text.length > PREVIEW_MAX ? `${text.slice(0, PREVIEW_MAX - 1)}…` : text
 }
 
+// Case-insensitive, whitespace-tolerant search used by the history menu.
+export function matchesHistoryQuery(entry, query) {
+  const needle = String(query ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+  if (!needle) return true
+  const text = extractText(entry).replace(/\s+/g, ' ').trim()
+  const haystack = (text || previewText(entry)).toLowerCase()
+  return haystack.includes(needle)
+}
+
 function withoutAudioFile(entry) {
   const audio = { ...(entry.audio ?? {}) }
   delete audio.file

@@ -316,7 +316,8 @@ was captured.
 
 ## History
 
-Recent voice inputs are listed directly in the top-bar menu. Each row has a copy action;
+Recent voice inputs are listed directly in the top-bar menu. The search box in the top
+row filters them as you type, case-insensitively; each row has a copy action, and
 failed voice inputs also offer retry while their recording is still retained.
 
 Retry reprocesses the stored recording and updates the history entry in place without pasting.

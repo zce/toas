@@ -1,4 +1,5 @@
 import Clutter from 'gi://Clutter'
+import GLib from 'gi://GLib'
 import GObject from 'gi://GObject'
 import Pango from 'gi://Pango'
 import St from 'gi://St'
@@ -6,7 +7,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js'
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 
-import { formatDuration, formatRelativeTime, previewText } from '../host/history.js'
+import { formatDuration, formatRelativeTime, matchesHistoryQuery, previewText } from '../host/history.js'
 import { resolvePanelPlacement } from './panel-placement.js'
 
 // Top-bar indicator: primary click toggles recording, secondary click opens the history menu.
@@ -35,6 +36,9 @@ export class ToasIndicator extends PanelMenu.Button {
     this._renderedVersion = null
     this._renderedRows = []
     this._hasErrorRows = false
+    this._noMatchesItem = null
+    this._menuOpen = false
+    this._searchFocusId = 0
 
     // Route mouse buttons explicitly so primary click stays a direct toggle.
     this._clickGesture?.set_enabled(false)
@@ -45,10 +49,24 @@ export class ToasIndicator extends PanelMenu.Button {
     })
     this.add_child(this._icon)
 
-    const heading = new PopupMenu.PopupMenuItem('Your words', { reactive: false })
-    heading.name = 'toas-history-heading'
-    addMenuIcon(heading, 'document-open-recent-symbolic')
-    this.menu.addMenuItem(heading)
+    this._searchRow = new PopupMenu.PopupBaseMenuItem({ reactive: false, can_focus: false })
+    this._searchRow.name = 'toas-history-search-row'
+    this._searchEntry = new St.Entry({
+      name: 'toas-history-search',
+      style_class: 'toas-history-search',
+      can_focus: true,
+      hint_text: 'Search your words…',
+      accessible_name: 'Search your words',
+      track_hover: true,
+      x_expand: true,
+      primary_icon: new St.Icon({
+        icon_name: 'edit-find-symbolic',
+        style_class: 'toas-history-search-icon'
+      })
+    })
+    this._searchEntry.get_clutter_text().connect('text-changed', () => this._applyHistoryFilter())
+    this._searchRow.add_child(this._searchEntry)
+    this.menu.addMenuItem(this._searchRow)
 
     this._historySection = new PopupMenu.PopupMenuSection()
     this._historySection.actor.name = 'toas-history-results'
@@ -83,7 +101,14 @@ export class ToasIndicator extends PanelMenu.Button {
     this.menu.addMenuItem(settingsItem)
 
     this.menu.connect('open-state-changed', (_menu, open) => {
-      if (open) this._refreshHistory()
+      this._menuOpen = open
+      if (!open) {
+        this._cancelSearchFocus()
+        return
+      }
+      this._searchEntry.set_text('')
+      this._refreshHistory()
+      this._focusSearchEntry()
     })
 
     this.render('idle')
@@ -190,6 +215,7 @@ export class ToasIndicator extends PanelMenu.Button {
 
     this._historySection.removeAll()
     this._renderedRows = []
+    this._noMatchesItem = null
     this._hasErrorRows = false
     this._renderedVersion = version
 
@@ -226,12 +252,66 @@ export class ToasIndicator extends PanelMenu.Button {
       }
       item.add_child(historyActionButton('edit-copy-symbolic', 'Copy text', () => this._onCopyEntry?.(entry)))
       this._historySection.addMenuItem(item)
-      this._renderedRows.push({ time: entry.time, durationText, metaLabel })
+      this._renderedRows.push({ entry, item, time: entry.time, durationText, metaLabel })
+    }
+
+    const noMatches = new PopupMenu.PopupMenuItem('No matching results.', { reactive: false })
+    noMatches.name = 'toas-history-no-matches'
+    noMatches.visible = false
+    this._historySection.addMenuItem(noMatches)
+    this._noMatchesItem = noMatches
+    this._applyHistoryFilter()
+  }
+
+  _applyHistoryFilter() {
+    const query = this._searchEntry?.get_text() ?? ''
+    let visibleCount = 0
+    for (const row of this._renderedRows) {
+      const visible = matchesHistoryQuery(row.entry, query)
+      row.item.visible = visible
+      if (visible) visibleCount++
+    }
+    if (this._noMatchesItem) {
+      this._noMatchesItem.visible = this._renderedRows.length > 0 && visibleCount === 0
     }
   }
 
+  _focusSearchEntry() {
+    this._cancelSearchFocus()
+    this._searchFocusId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+      this._searchFocusId = 0
+      if (this._menuOpen && this._searchEntry) {
+        this._keepMenuBelowInputPanel()
+        global.stage.set_key_focus(this._searchEntry)
+      }
+      return GLib.SOURCE_REMOVE
+    })
+  }
+
+  // PopupMenu.open() raises the menu to the top of uiGroup, which puts it above
+  // GNOME's input panel (IBus candidate popup and on-screen keyboard). Keep the
+  // menu below that group so IME candidates stay visible while typing.
+  _keepMenuBelowInputPanel() {
+    const actor = this.menu?.actor
+    const parent = actor?.get_parent()
+    const inputPanelGroup = global.compositor?.get_input_panel_group?.()
+    if (!parent || !inputPanelGroup || inputPanelGroup.get_parent() !== parent) return
+    parent.set_child_below_sibling(actor, inputPanelGroup)
+  }
+
+  _cancelSearchFocus() {
+    if (!this._searchFocusId) return
+    GLib.source_remove(this._searchFocusId)
+    this._searchFocusId = 0
+  }
+
   destroy() {
+    this._cancelSearchFocus()
     this._renderedRows = []
+    this._noMatchesItem = null
+    this._searchEntry = null
+    this._searchRow = null
+    this._menuOpen = false
     this._onToggle = this._onClearHistory = this._onOpenPreferences = this._onListHistory = this._onHistoryVersion = null
     this._onCopyEntry = this._onRetryEntry = this._onCanRetryEntry = null
     super.destroy()

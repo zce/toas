@@ -7,6 +7,7 @@ import {
   formatDuration,
   formatRelativeTime,
   HistoryStore,
+  matchesHistoryQuery,
   previewText,
   readRecentHistory
 } from '../host/history.js'
@@ -73,6 +74,27 @@ test('previewText collapses whitespace, truncates long lines, and summarizes fai
   })
   expectEqual(failed, 'Provider authentication failed')
   expectEqual(failed.includes('secret-detail'), false)
+})
+
+test('matchesHistoryQuery filters case-insensitively across full text and fallbacks', () => {
+  const okEntry = { status: 'ok', text: `prefix ${'a'.repeat(70)} needle tail` }
+  expectEqual(matchesHistoryQuery(okEntry, ''), true)
+  expectEqual(matchesHistoryQuery(okEntry, '   '), true)
+  expectEqual(matchesHistoryQuery(okEntry, 'NEEDLE'), true)
+  expectEqual(matchesHistoryQuery(okEntry, 'prefix  ' + 'a'.repeat(70)), true)
+  expectEqual(matchesHistoryQuery(okEntry, 'missing'), false)
+
+  const multiline = { status: 'ok', text: 'hello\n\tworld' }
+  expectEqual(matchesHistoryQuery(multiline, 'hello world'), true)
+  expectEqual(matchesHistoryQuery(multiline, '  HELLO   WORLD  '), true)
+  expectEqual(matchesHistoryQuery({ status: 'ok', text: '中文语音输入' }, '语音'), true)
+
+  const failed = {
+    status: 'error',
+    transcribe: { error: { code: 'authentication', message: 'HTTP 401 secret-detail' } }
+  }
+  expectEqual(matchesHistoryQuery(failed, 'authentication'), true)
+  expectEqual(matchesHistoryQuery(failed, 'secret-detail'), false)
 })
 
 test('append, list, and update preserve 0600 permissions and update entries in place', () => {
